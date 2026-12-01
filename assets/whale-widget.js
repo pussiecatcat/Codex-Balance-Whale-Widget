@@ -115,7 +115,6 @@ import {
     var REFRESH_MS = 60000;
 
 
-    var BUBBLE_MS = 5000;
     var FETCH_TIMEOUT_MS = 25000;
     var whaleMoneyTemplates = new WeakMap();
     var BALANCE_URL = '/dsh-whale/balance.json';
@@ -1685,6 +1684,8 @@ import {
         costBubbleActive = kind === 'cost';
       }
     });
+    bubbleBox.addEventListener('pointerenter', function () { bubbleSceneController.hold(); });
+    bubbleBox.addEventListener('pointerleave', function () { bubbleSceneController.release(); });
     bubbleBox.addEventListener('click', function (e) {
       e.stopPropagation();
       if (!bubbleSceneController.shown) return;
@@ -2131,13 +2132,13 @@ import {
         var lines = pickRandomLines();
         bubbleSceneController.open('random', function () {
           bubbleRenderRandom(lines);
-        }, accountView?.mode === 'subscription' ? 0 : BUBBLE_MS);
+        }, bubbleIdleCloseMs);
       } else if (item.kind === 'custom') {
         bubbleSceneController.open('custom', function () {
           bubbleRenderModules(item.modules || []);
-        }, accountView?.mode === 'subscription' ? 0 : BUBBLE_MS);
+        }, bubbleIdleCloseMs);
       } else {
-        bubbleSceneController.open('normal', bubbleRenderDefault, accountView?.mode === 'subscription' ? 0 : BUBBLE_MS);
+        bubbleSceneController.open('normal', bubbleRenderDefault, bubbleIdleCloseMs);
       }
     }
     var bubbleContent = createBubbleContent({
@@ -2349,7 +2350,7 @@ import {
       getSizeSettings: function () { return {
         scale: state.scale, sound: soundOn, vol: soundVol, soundSet: soundSet,
         usageMode: usageMode, bubbleOn: bubbleOn, turnCostOn: turnCostOn,
-        turnCostCloseMs: turnCostCloseMs, scrollGapOn: scrollGapOn,
+        turnCostCloseMs: turnCostCloseMs, bubbleIdleCloseMs: bubbleIdleCloseMs, scrollGapOn: scrollGapOn,
         scrollGapPx: scrollGapPx, menuBtnHide: menuBtnHide
       }; },
       getPosition: function () { return { state: state, viewport: viewport(),
@@ -2365,6 +2366,8 @@ import {
     var bubbleOn = true;
     var turnCostOn = true;
     var turnCostCloseMs = 5000;
+    // Idle auto-close for the bubbles the user opens by clicking the character.
+    var bubbleIdleCloseMs = 8000;
     var costBubbleActive = false;
     var scrollGapOn = false;
     var scrollGapPx = 17;
@@ -2525,6 +2528,7 @@ import {
           // Mirror every saved size key the widget writes back; a stale copy would be
           // saved over the new value by the next drag or menu change.
           menuBtnHide = mirrored.menuBtnHide;
+          if (typeof mirrored.bubbleIdleCloseMs === 'number') bubbleIdleCloseMs = mirrored.bubbleIdleCloseMs;
           applyMenuBtnHideUI(); settle(); syncLevel1Controls();
           WhaleRendering.refitBubble();
         }).catch(assetFailure);
@@ -3001,6 +3005,9 @@ import {
       }
       if (d && typeof d.turnCostCloseMs === 'number') {
         turnCostCloseMs = d.turnCostCloseMs > 0 ? d.turnCostCloseMs : 0;
+      }
+      if (d && typeof d.bubbleIdleCloseMs === 'number') {
+        bubbleIdleCloseMs = d.bubbleIdleCloseMs > 0 ? d.bubbleIdleCloseMs : 0;
       }
       if (d && typeof d.scrollGapOn === 'boolean') {
         scrollGapOn = d.scrollGapOn;

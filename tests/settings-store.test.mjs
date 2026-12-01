@@ -284,3 +284,13 @@ test('keeping a manual quota untouched does not drop it on an unrelated save', (
   assert.equal(after.name, '改名了');
   assert.ok(after.manualQuota, '没有提交 manualQuota 时不应被清空');
 });
+
+test('the size store defaults and clamps the bubble idle close time', async () => {
+  const { SizeSettingsStore, SIZE_SETTINGS_DEFAULTS } = await import('../runtime/size-settings.mjs');
+  const store = new SizeSettingsStore(os.tmpdir());
+  assert.equal(SIZE_SETTINGS_DEFAULTS.bubbleIdleCloseMs, 8000);
+  assert.equal(store.normalize({}).bubbleIdleCloseMs, 8000, 'an existing size file without the key gets the default');
+  assert.equal(store.normalize({ bubbleIdleCloseMs: 0 }).bubbleIdleCloseMs, 0, '0 means never close');
+  assert.equal(store.normalize({ bubbleIdleCloseMs: -5 }).bubbleIdleCloseMs, 0);
+  assert.equal(store.normalize({ bubbleIdleCloseMs: 9e9 }).bubbleIdleCloseMs, 600000);
+});

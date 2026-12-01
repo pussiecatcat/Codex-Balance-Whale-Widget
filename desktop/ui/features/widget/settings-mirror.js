@@ -8,5 +8,8 @@ export function mirrorSizeSettings(saved, target = {}) {
   target.scrollGapOn = saved.scrollGapOn;
   target.scrollGapPx = saved.scrollGapPx;
   target.menuBtnHide = saved.menuBtnHide === true;
+  if (typeof saved.bubbleIdleCloseMs === 'number' && Number.isFinite(saved.bubbleIdleCloseMs)) {
+    target.bubbleIdleCloseMs = Math.max(0, saved.bubbleIdleCloseMs);
+  }
   return target;
 }
