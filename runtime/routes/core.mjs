@@ -35,12 +35,18 @@ export function createCoreRoutes(ctx) {
     },
   });
 
+  // refresh=1 is an automatic forced read; refresh=user is one the user asked
+  // for, which may relaunch a dead Codex app server ahead of its backoff.
+  const refreshOptions = url => {
+    const refresh = url.searchParams.get('refresh');
+    return { force: refresh === '1' || refresh === 'user', user: refresh === 'user' };
+  };
   route('/api/insights', {
-    GET: ({ url }) => insights.get({ force: url.searchParams.get('refresh') === '1' }).then(payload => jsonResult(200, payload)),
+    GET: ({ url }) => insights.get(refreshOptions(url)).then(payload => jsonResult(200, payload)),
   });
 
   route('/api/quota', {
-    GET: ({ url }) => insights.getQuota({ force: url.searchParams.get('refresh') === '1' }).then(payload => jsonResult(200, payload)),
+    GET: ({ url }) => insights.getQuota(refreshOptions(url)).then(payload => jsonResult(200, payload)),
   });
 
   route('/dsh-whale/wait.json', {

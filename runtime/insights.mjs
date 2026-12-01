@@ -80,23 +80,26 @@ export function createInsightsService(config, { readRateLimits, clock = Date.now
           failure ? '查询暂不可用，正在重试' : windows.length ? '' : 'Codex 当前未提供五小时或每周额度',
         error: failure } };
   }
-  async function getQuota({ force = false } = {}) {
+  // `user` marks a read the user asked for; the rate-limit client may then
+  // relaunch a dead app server ahead of its restart backoff.
+  async function getQuota({ force = false, user = false } = {}) {
+    if (user) force = true;
     let ctx = context();
     if (closed || !ctx.subscribed) return snapshot(ctx);
     if (pending) {
       const previous = pending;
       await previous.promise;
       if (closed) return snapshot(context());
-      if (ctx.epoch !== epoch) return getQuota({ force });
-      if (force && !previous.force) return getQuota({ force: true });
+      if (ctx.epoch !== epoch) return getQuota({ force, user });
+      if (force && !previous.force || user && !previous.user) return getQuota({ force: true, user });
       return snapshot(context());
     }
     if (!force && checkedAt !== null && clock() - checkedAt < (failure ? 3000 : 10000)) return snapshot(ctx);
-    const current = { force, abort: new AbortController(), promise: null };
+    const current = { force, user, abort: new AbortController(), promise: null };
     pending = current;
     current.promise = (async () => {
       try {
-        const value = await read({ codexHome: config.codexHome, signal: current.abort.signal });
+        const value = await read({ codexHome: config.codexHome, signal: current.abort.signal, user });
         // Recheck disk identity before accepting a response obtained during an account switch.
         context();
         if (closed || ctx.epoch !== epoch || pending !== current) return;
