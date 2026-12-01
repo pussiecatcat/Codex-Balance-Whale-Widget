@@ -17,8 +17,8 @@ const DETRITUS = 'Electron.app: resource fork, Finder information, or similar de
 
 // A stand-in for spawnSync that models just enough of PlistBuddy, codesign,
 // xcrun and launchctl for the installer, and records every call in order.
-function fakeMac({ dataHome, plist = { CFBundleIdentifier: 'com.github.Electron' }, signedId = 'com.github.Electron', loaded = false, codesignError = null, swiftcFails = false, installId }) {
-  const state = { plist: { ...plist }, signedId, loaded, calls: [], probeAtBootout: null };
+function fakeMac({ dataHome, plist = { CFBundleIdentifier: 'com.github.Electron' }, signedId = 'com.github.Electron', loaded = false, codesignError = null, swiftcFails = false, swiftcFailures = 0, installId }) {
+  const state = { plist: { ...plist }, signedId, loaded, swiftcFailures, calls: [], probeAtBootout: null };
   const probePath = path.join(dataHome, 'native', 'whale-window-probe');
   const ok = (extra = {}) => ({ status: 0, stdout: '', stderr: '', ...extra });
   const fail = stderr => ({ status: 1, stdout: '', stderr });
@@ -45,6 +45,7 @@ function fakeMac({ dataHome, plist = { CFBundleIdentifier: 'com.github.Electron'
     }
     if (command === '/usr/bin/xcrun') {
       if (swiftcFails) return fail('error: compile failed');
+      if (state.swiftcFailures > 0) { state.swiftcFailures -= 1; return fail('error: PCH was compiled with module cache path /old'); }
       fs.writeFileSync(args[args.indexOf('-o') + 1], 'new probe');
       return ok();
     }
@@ -161,4 +162,50 @@ test('install prepares everything before stopping the old service and swaps the 
   assert.equal(JSON.parse(fs.readFileSync(path.join(dataHome, 'follow-config.json'), 'utf8')).installId, 'test-install');
   assert.ok(fs.existsSync(installer.paths.plistPath));
   assert.equal(names[bootout], 'launchctl bootout ' + SERVICE);
+});
+
+function seedCache(installer, marker) {
+  const cache = path.join(path.dirname(installer.paths.probePath), 'swift-cache');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, 'Foundation.pcm'), 'module');
+  if (marker !== undefined) fs.writeFileSync(path.join(cache, 'cache-path.txt'), marker);
+  return cache;
+}
+const prepared = { plist: PREPARED_PLIST, signedId: DESKTOP_BUNDLE_ID };
+
+test('a Swift module cache copied from another data directory is discarded before compiling', () => {
+  const { installer } = setup(prepared);
+  const cache = seedCache(installer, '/Users/someone/Documents/old-data/native/swift-cache');
+  installer.prepare();
+  assert.equal(fs.existsSync(path.join(cache, 'Foundation.pcm')), false);
+  assert.equal(fs.readFileSync(path.join(cache, 'cache-path.txt'), 'utf8'), cache);
+});
+
+test('a legacy Swift module cache without a location marker is discarded', () => {
+  const { installer } = setup(prepared);
+  const cache = seedCache(installer);
+  installer.prepare();
+  assert.equal(fs.existsSync(path.join(cache, 'Foundation.pcm')), false);
+});
+
+test('a Swift module cache built at this location is reused', () => {
+  const { installer, mac } = setup(prepared);
+  const cache = seedCache(installer, path.join(path.dirname(installer.paths.probePath), 'swift-cache'));
+  installer.prepare();
+  assert.equal(fs.readFileSync(path.join(cache, 'Foundation.pcm'), 'utf8'), 'module');
+  assert.equal(mac.calls.filter(call => call[0] === 'xcrun').length, 1);
+});
+
+test('a reused cache that breaks the compile is rebuilt once', () => {
+  const { installer, mac } = setup({ ...prepared, swiftcFailures: 1 });
+  const cache = seedCache(installer, path.join(path.dirname(installer.paths.probePath), 'swift-cache'));
+  assert.equal(fs.readFileSync(installer.prepare(), 'utf8'), 'new probe');
+  assert.equal(fs.existsSync(path.join(cache, 'Foundation.pcm')), false);
+  assert.equal(mac.calls.filter(call => call[0] === 'xcrun').length, 2);
+});
+
+test('a fresh cache that fails to compile is not retried', () => {
+  const { installer, mac } = setup({ ...prepared, swiftcFailures: 1 });
+  assert.throws(() => installer.prepare(), /正在运行的挂件没有被停止/);
+  assert.equal(mac.calls.filter(call => call[0] === 'xcrun').length, 1);
 });

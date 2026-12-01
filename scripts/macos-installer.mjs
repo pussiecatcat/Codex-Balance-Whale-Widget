@@ -147,14 +147,43 @@ export function createMacInstaller({
   // keeps spawning the old binary until commitProbe() renames this into place
   // after the old service has stopped, so it never mixes an old supervisor
   // with a new probe.
-  function buildProbe() {
-    fs.mkdirSync(nativeDir, { recursive: true });
+  // Clang/Swift module caches record their own absolute location, so a cache
+  // copied along with a moved data directory makes swiftc fail. The cache
+  // remembers where it was built; one found anywhere else is discarded.
+  function moduleCache() {
     const cache = path.join(nativeDir, 'swift-cache');
+    const marker = path.join(cache, 'cache-path.txt');
+    let recorded = null;
+    try { recorded = fs.readFileSync(marker, 'utf8'); } catch { /* no marker: a legacy or fresh cache */ }
+    const reused = recorded === cache;
+    if (!reused) fs.rmSync(cache, { recursive: true, force: true });
     fs.mkdirSync(cache, { recursive: true });
-    fs.rmSync(stagedProbePath, { force: true });
+    fs.writeFileSync(marker, cache);
+    return { cache, marker, reused };
+  }
+
+  function compileProbe(cache) {
     run('/usr/bin/xcrun', ['swiftc', '-O', '-framework', 'AppKit', '-framework', 'CoreGraphics', '-o', stagedProbePath, probeSource], {
       env: { ...env, CLANG_MODULE_CACHE_PATH: cache, SWIFT_MODULECACHE_PATH: cache },
     });
+  }
+
+  function buildProbe() {
+    fs.mkdirSync(nativeDir, { recursive: true });
+    fs.rmSync(stagedProbePath, { force: true });
+    const { cache, marker, reused } = moduleCache();
+    try {
+      compileProbe(cache);
+    } catch (error) {
+      if (!reused) throw error;
+      // A cache from this very path can still go stale (Xcode or SDK update);
+      // it is only an accelerator, so rebuild it once from scratch.
+      out('Swift compile failed with the existing module cache; retrying with a fresh cache.\n');
+      fs.rmSync(cache, { recursive: true, force: true });
+      fs.mkdirSync(cache, { recursive: true });
+      fs.writeFileSync(marker, cache);
+      compileProbe(cache);
+    }
     run('/usr/bin/codesign', ['--force', '--sign', '-', stagedProbePath]);
     fs.chmodSync(stagedProbePath, 0o755);
     return stagedProbePath;
