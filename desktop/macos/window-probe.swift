@@ -194,7 +194,7 @@ var cachedProcessIDs: [pid_t] = []
 var cachedOverlayPIDs = Set<pid_t>()
 var lastProcessScan = Date.distantPast
 
-while true {
+func sample() {
     autoreleasepool {
         if Date().timeIntervalSince(lastProcessScan) >= 0.25 {
             cachedProcessIDs = matchingProcessIDs(options)
@@ -252,7 +252,17 @@ while true {
             FileHandle.standardError.write(Data("window probe serialization failed\n".utf8))
         }
     }
+}
 
-    if options.once { break }
-    Thread.sleep(forTimeInterval: Double(options.intervalMilliseconds) / 1000.0)
+if options.once {
+    sample()
+} else {
+    // Sample from a timer on the main run loop instead of a sleep loop:
+    // NSWorkspace only updates frontmostApplication when its notifications are
+    // delivered by this run loop, and a sleeping loop would freeze
+    // hostFrontmost at its first value.
+    let timer = Timer(timeInterval: Double(options.intervalMilliseconds) / 1000.0, repeats: true) { _ in sample() }
+    RunLoop.main.add(timer, forMode: .common)
+    sample()
+    RunLoop.main.run()
 }
