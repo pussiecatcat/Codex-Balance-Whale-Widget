@@ -105,6 +105,9 @@ let probe = null;
 let probeBuffer = '';
 let probeGeneration = 0;
 let probeRestartTimer = null;
+// Probes this supervisor killed on purpose. Their exit is expected and must not
+// be logged as a crash.
+const retiredProbes = new WeakSet();
 let lastProbeAt = Date.now();
 let hostState = { hostAlive: false, hostPid: 0, hostSession: '', window: '0', visible: false, attached: false, nativeFollowing: false, followMode: 'macos-cgwindow-poll' };
 let sequence = 0;
@@ -112,10 +115,6 @@ let pendingState = null;
 let sending = false;
 let heartbeat = null;
 const startedAt = new Date().toISOString();
-
-function unavailableHostState() {
-  return { hostAlive: false, hostPid: 0, hostSession: '', window: '0', visible: false, attached: false, nativeFollowing: false, followMode: 'macos-cgwindow-poll' };
-}
 
 function queueHostState(state) {
   pendingState = state;
@@ -245,7 +244,6 @@ function scheduleProbeRestart() {
     probeRestartTimer = null;
     startProbe();
   }, 1500);
-  probeRestartTimer.unref?.();
 }
 
 function startProbe() {
@@ -280,21 +278,29 @@ function startProbe() {
   });
   current.on('close', (code, signal) => {
     if (probe === current) probe = null;
-    if (!stopping) {
-      log('window probe exited unexpectedly: code=' + String(code) + ' signal=' + String(signal));
-      void handleHostState(unavailableHostState());
-      scheduleProbeRestart();
+    if (stopping) return;
+    if (retiredProbes.has(current)) {
+      log('window probe stopped for restart: code=' + String(code) + ' signal=' + String(signal));
+      return;
     }
+    // Losing the probe says nothing about Codex. Keep the last reported host
+    // state; only a probe report with hostAlive=false may close the widget.
+    log('window probe exited unexpectedly: code=' + String(code) + ' signal=' + String(signal) + '; keeping last host state');
+    scheduleProbeRestart();
   });
 }
 
+// A silent probe (sleep, a slow window-list call) is not a Codex exit. Sending
+// hostAlive=false here made Electron quit, which used to drain this process and
+// let launchd start a fresh supervisor, Electron and quota client every time.
 function restartProbe(reason) {
   if (stopping) return;
   log('restarting window probe: ' + reason);
   const current = probe;
   probe = null;
+  probeGeneration += 1;
+  if (current) retiredProbes.add(current);
   try { current?.kill('SIGTERM'); } catch {}
-  void handleHostState(unavailableHostState());
   scheduleProbeRestart();
 }
 
@@ -319,15 +325,18 @@ function writeState() {
 startProbe();
 writeState();
 
+// The heartbeat stays referenced on purpose: it is what keeps this supervisor
+// alive while Codex is closed and no child process exists. Leaving only via
+// shutdown() means every exit is logged.
 heartbeat = setInterval(() => {
   if (stopping) return;
-  if (!probe) startProbe();
+  // A scheduled restart owns the pause between probes.
+  if (!probe) { if (!probeRestartTimer) startProbe(); }
   else if (Date.now() - lastProbeAt > 5000) restartProbe('no output for 5 seconds');
   queueHostState(hostState);
   if (hostState.hostAlive || standalone()) startChild();
   writeState();
 }, 500);
-heartbeat.unref?.();
 
 async function shutdown(signal) {
   if (shuttingDown) return;
@@ -345,6 +354,7 @@ async function shutdown(signal) {
 process.on('SIGTERM', () => { void shutdown('SIGTERM').finally(() => process.exit(0)); });
 process.on('SIGINT', () => { void shutdown('SIGINT').finally(() => process.exit(0)); });
 process.on('uncaughtException', error => log('uncaught exception: ' + error.stack));
+process.on('exit', code => { if (!shuttingDown) log('exiting without shutdown: code=' + String(code)); });
 process.on('unhandledRejection', error => log('unhandled rejection: ' + String(error?.stack || error)));
 
 log('macOS supervisor started for ' + pluginRoot);
