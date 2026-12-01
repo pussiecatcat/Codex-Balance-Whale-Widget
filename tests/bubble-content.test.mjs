@@ -40,8 +40,8 @@ test('API bubbles distinguish loading, missing data and a failed read from a cac
 
   const cached = content(undefined, { balance: 12.5, todayUsage: 1.2, currency: 'USD', status: 'error', code: 'NETWORK' });
   const cachedView = cached.snapshot([{ type: 'balance', tpl: '{balance_api}' }, { type: 'today' }], true);
-  assert.equal(cachedView.rows.get(cachedView.modules[0]).txt, '$12.50（上次数据）');
-  assert.equal(cachedView.rows.get(cachedView.modules[1]).txt, '今日已观测 $1.20（上次数据）');
+  assert.equal(cachedView.rows.get(cachedView.modules[0]).txt, '$12.50（待同步）');
+  assert.equal(cachedView.rows.get(cachedView.modules[1]).txt, '今日已观测 $1.20（待同步）');
 
   const empty = content(undefined, { balance: null, todayUsage: null, currency: 'USD', status: 'ok' });
   const emptyView = empty.snapshot([{ type: 'today' }], true);

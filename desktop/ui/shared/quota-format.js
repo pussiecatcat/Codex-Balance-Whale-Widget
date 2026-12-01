@@ -69,7 +69,7 @@ export function quotaState(module, subscription, now = Date.now()) {
 export function quotaText(module, subscription, now = Date.now()) {
   const state = quotaState(module, subscription, now);
   const result = fill(module?.tpl || '{quota_label}剩余 {quota_left} · {quota_reset}', state.map);
-  return result + (state.expired && !module?.quietStale ? '（上次数据，待同步）' : '');
+  return result + (state.expired && !module?.quietStale ? '（待同步）' : '');
 }
 
 // Editors and rendering consume the same inventory: adding a token needs one entry.

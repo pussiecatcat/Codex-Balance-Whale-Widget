@@ -32,13 +32,13 @@ export function createBubbleContent(deps) {
       var status = values.status || 'loading';
       var view = statusView(statusForCode(values.code || 'ERROR'));
       if (status === 'error') {
-        if (type === 'today') return values.todayUsage != null ? '今日已观测 ' + fmt(values.todayUsage, values.currency) + '（上次数据）' : '今日未观测';
-        return values.balance != null ? fmt(values.balance, values.currency) + '（上次数据）' : view.label;
+        if (type === 'today') return values.todayUsage != null ? '今日已观测 ' + fmt(values.todayUsage, values.currency) + '（待同步）' : '今日未观测';
+        return values.balance != null ? fmt(values.balance, values.currency) + '（待同步）' : view.label;
       }
       if (status === 'loading' && values.balance == null) return type === 'today' ? '今日加载中…' : '加载中…';
       if (type === 'today') return values.todayUsage != null ? '今日已观测 ' + fmt(values.todayUsage, values.currency) : '今日未观测';
       if (values.balance == null) return '未观测';
-      return fmt(values.balance, values.currency) + (values.stale ? '（上次数据）' : '');
+      return fmt(values.balance, values.currency) + (values.stale ? '（待同步）' : '');
     }
     function bubbleContentTokenMap(m, snapshot) {
       m = m || ({});
