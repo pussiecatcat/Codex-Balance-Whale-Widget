@@ -9,7 +9,9 @@
 1. 安装 Codex 桌面应用、Node.js 24+、Xcode Command Line Tools。安装器优先查找 Homebrew Node。
 2. 将 v0.3 解压到新的固定目录，保留原插件目录，不覆盖旧目录。
 3. 双击 `launchers/安装 Mac 自动跟随.command`。若解压工具丢失执行位，可在解压目录的终端运行 `node scripts/install-macos.mjs`。
-4. 安装器编译 Swift 窗口探针，设置独立 Electron bundle ID，注册当前用户 LaunchAgent。以安装标识、进程和新鲜心跳验证安装成功。
+4. 安装器先完成全部准备：必要时下载 Electron，设置独立 bundle ID 并签名（已是目标状态时跳过），编译 Swift 窗口探针。准备成功后，才停止旧 LaunchAgent、换上新探针并注册新服务。以安装标识、进程和新鲜心跳验证安装成功。准备阶段失败时，旧挂件保持运行。
+
+数据目录（默认 `~/.codex/whale-widget`，可用 `WHALE_HOME` 改）不要放在 iCloud 同步的「桌面」或「文稿」里。iCloud 会反复给 Electron.app 加扩展属性，codesign 会因此拒绝签名，报 `resource fork, Finder information, or similar detritus not allowed`。遇到这个错误时，取消 `WHALE_HOME` 后重新安装。
 5. 打开 Codex。Cmd+Option+W 切换显示；菜单可切换跟随/独立桌面。`launchers/进入独立桌面.command` 可独立启动。
 
 挂件使用 CGWindowList 和 proc_pidpath 定位窗口，本地 Unix socket 通信，无网页端口。默认 bundle ID 为 com.openai.codex，可用 WHALE_CODEX_BUNDLE_ID 指定兼容安装布局。
