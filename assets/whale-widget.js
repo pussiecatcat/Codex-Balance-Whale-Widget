@@ -2174,7 +2174,7 @@ import {
       getCurrentNotice: function () { return bubbleNoticeQueue.current; },
       closeWait: hideWaitBubble,
       isSubscription: function () { return accountView?.mode === 'subscription'; },
-      refreshQuota: function () { WhaleQuota?.refresh(true); },
+      refreshQuota: function () { WhaleQuota?.refresh(true, { user: true }); },
       startRound: function () {
         bubbleRoundOn = true;
         bubbleSeqIdx = 0;

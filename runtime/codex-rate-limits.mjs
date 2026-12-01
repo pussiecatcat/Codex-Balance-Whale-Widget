@@ -264,15 +264,21 @@ export async function readCodexRateLimits({ codexHome, executable = findCodexExe
 // - after a connection dies unhealthily, the next launch waits a backoff
 //   that grows with each failure, so a flaky network cannot turn into a
 //   restart loop. Idle shutdown, reset() and aborts are not failures.
+// - a read the user asked for (clicking the character, the refresh button)
+//   may launch during the backoff once USER_RELAUNCH_MIN_MS have passed since
+//   the last launch. Automatic reads never do, so they cannot form a loop.
+// With the plugin prefetch disabled a launch costs about 135 KB, so the
+// backoff is a second line of defence and stays short.
 export const CONSECUTIVE_TIMEOUT_LIMIT = 3;
-export const RESTART_BACKOFF_BASE_MS = 60000;
-export const RESTART_BACKOFF_MAX_MS = 15 * 60000;
+export const RESTART_BACKOFF_BASE_MS = 15000;
+export const RESTART_BACKOFF_MAX_MS = 5 * 60000;
+export const USER_RELAUNCH_MIN_MS = 15000;
 const STDOUT_LINE_LIMIT = 2 * 1024 * 1024;
 
 export function createCodexRateLimitsClient({ codexHome, executable, timeoutMs = 5000,
   startupTimeoutMs = 20000, idleMs = 90000, spawnImpl = spawn, clock = Date.now } = {}) {
   let connection = null, nextId = 1, idleTimer = null, closed = false;
-  let failureStreak = 0, restartNotBefore = 0;
+  let failureStreak = 0, restartNotBefore = 0, lastLaunchAt = -Infinity;
   const error = (code, extra = {}) => Object.assign(new Error('Codex 额度查询暂不可用'), { code, ...extra });
   // A connection that dies on its own (crash, broken pipe, startup timeout,
   // repeated timeouts) delays the next launch. Healthy shutdowns do not.
@@ -316,9 +322,11 @@ export function createCodexRateLimitsClient({ codexHome, executable, timeoutMs =
       catch { destroy(own, undefined, { unhealthy: true }); }
     });
   }
-  function connect(signal) {
+  function connect(signal, { user = false } = {}) {
     if (connection) return connection;
-    if (clock() < restartNotBefore) throw error('BACKOFF');
+    const now = clock();
+    if (now < restartNotBefore && !(user && now - lastLaunchAt >= USER_RELAUNCH_MIN_MS)) throw error('BACKOFF');
+    lastLaunchAt = now;
     const target = executable === '' ? null : (executable || findCodexExecutable());
     const args = APP_SERVER_ARG_FORMS[appServerArgsOrder(target)[0]];
     const launch = codexSpawnArgs(target, quotaLaunchArgs(args));
@@ -391,13 +399,13 @@ export function createCodexRateLimitsClient({ codexHome, executable, timeoutMs =
     own.ready.catch(() => {});
     return own;
   }
-  async function read({ signal } = {}) {
+  async function read({ signal, user = false } = {}) {
     clearTimeout(idleTimer);
     if (executable === '' || (!executable && !findCodexExecutable())) throw error('CODEX_NOT_FOUND', '未找到 Codex 可执行文件，请确认 Codex 已安装或设置 CODEX_CLI_PATH');
     for (let attempt = 0; attempt < 2; attempt++) {
       if (closed || signal?.aborted) throw error('ABORTED');
       try {
-        const own = connect(signal); await own.ready;
+        const own = connect(signal, { user }); await own.ready;
         const result = await rpc(own, 'account/rateLimits/read', {}, signal);
         if (closed || own.dead || signal?.aborted) throw error('ABORTED');
         failureStreak = 0; restartNotBefore = 0;

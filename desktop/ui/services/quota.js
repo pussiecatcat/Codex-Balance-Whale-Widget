@@ -120,21 +120,24 @@ let subscription = null, pricing = null, fetchedAt = 0, pending = null, ticker =
     row.style.padding = bgRgb || module[prefix + 'Bg'] ? '1px 6px' : '';
     row.style.borderRadius = '7px'; row.style.fontVariantNumeric = 'tabular-nums';
   }
-  async function refresh(force = false) {
+  // `user` marks a refresh the user asked for (opening the bubble); only those
+  // may wake a Codex app server that is waiting out its restart backoff.
+  async function refresh(force = false, { user = false } = {}) {
     if (stopped) return subscription;
+    if (user) force = true;
     if (pending) {
-      if (!force || pending.force) return pending.promise;
+      if (!force || pending.force && (!user || pending.user)) return pending.promise;
       const queuedRevision = revision;
-      return pending.promise.then(() => queuedRevision === revision ? refresh(true) : subscription);
+      return pending.promise.then(() => queuedRevision === revision ? refresh(true, { user }) : subscription);
     }
     const interval = failures ? Math.min(30000, 3000 * 2 ** (failures - 1)) : bindings.size ? 10000 : 30000;
     if (!force && fetchedAt && nowFn() - fetchedAt < interval) return subscription;
-    const ownRevision = revision, current = { force, promise: null, abort: new AbortController() };
+    const ownRevision = revision, current = { force, user, promise: null, abort: new AbortController() };
     syncing = true; paint();
     current.promise = (async () => {
       const timeout = setTimer(() => current.abort.abort(), 22000);
       try {
-        const data = await requestFn('/api/quota' + (force ? '?refresh=1' : ''), { signal: current.abort.signal });
+        const data = await requestFn('/api/quota' + (user ? '?refresh=user' : force ? '?refresh=1' : ''), { signal: current.abort.signal });
         if (ownRevision !== revision || stopped) return subscription;
         if (!data.subscription || data.ok === false) throw Error('unavailable');
         const before = JSON.stringify(subscription?.windows?.map(item => [item.windowDurationMins, item.usedPercent, item.resetsAt]));

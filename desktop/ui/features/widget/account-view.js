@@ -86,13 +86,14 @@ export function createAccountView({
     } catch (e) { if (status) status.textContent = e.message || '切换失败，请重试'; return false; }
     finally { switching = false; updateButtons(); }
   }
+  // force === 'user' is the refresh button: a read the user asked for.
   async function refresh(force = false) {
     if (mode !== 'subscription' || !card) return;
     const own = ++generation, ownContent = content;
     if (!ownContent) return;
     ownContent.replaceChildren(); text(ownContent, 'p', '正在读取订阅快照…'); position();
     try {
-      const data = await request('/api/insights' + (force ? '?refresh=1' : '')); if (own !== generation || !card || content !== ownContent) return;
+      const data = await request('/api/insights' + (force === 'user' ? '?refresh=user' : force ? '?refresh=1' : '')); if (own !== generation || !card || content !== ownContent) return;
       ownContent.replaceChildren(); const sub = data.subscription || {};
       if (!sub.available) text(ownContent, 'p', sub.reason || '暂无可用订阅额度快照。使用订阅账号完成 Codex 请求后刷新。');
       else {
@@ -118,7 +119,7 @@ export function createAccountView({
     card = doc.createElement('section'); card.className = 'whale-account-card'; card.setAttribute('aria-label', '会员订阅额度');
     const header = text(card, 'div', ''); header.className = 'whale-account-header'; text(header, 'strong', '会员订阅额度');
     const closeButton = text(header, 'button', '关闭'); closeButton.onclick = close;
-    content = text(card, 'div', ''); const refreshButton = text(card, 'button', '刷新'); refreshButton.onclick = () => refresh(true);
+    content = text(card, 'div', ''); const refreshButton = text(card, 'button', '刷新'); refreshButton.onclick = () => refresh('user');
     doc.body.append(card); followCard(card); refresh(false); return true;
   }
   function notice(value) {

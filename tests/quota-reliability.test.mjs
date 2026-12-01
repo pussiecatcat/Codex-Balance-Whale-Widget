@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
-import { createCodexRateLimitsClient, resetCodexRateLimitsArgsCache, QUOTA_CONFIG_OVERRIDES, RESTART_BACKOFF_BASE_MS } from '../runtime/codex-rate-limits.mjs';
+import { createCodexRateLimitsClient, resetCodexRateLimitsArgsCache, QUOTA_CONFIG_OVERRIDES, RESTART_BACKOFF_BASE_MS, RESTART_BACKOFF_MAX_MS, USER_RELAUNCH_MIN_MS } from '../runtime/codex-rate-limits.mjs';
 import { statusView } from '../desktop/ui/shared/status-tones.js';
 import { createInsightsService } from '../runtime/insights.mjs';
 
@@ -134,6 +134,53 @@ test('a startup timeout or crash cannot leave an orphan or loop into relaunches'
     }
     assert.equal(fake.children.length, 3);
     assert.ok(fake.children.every(x => x.killed));
+  } finally { clearInterval(keepAlive); client.close(); }
+});
+function silentProcess() {
+  const fake = fakeProcess(() => null);
+  return { ...fake, spawnImpl: (...args) => { const child = fake.spawnImpl(...args); child.stdin = new Writable({ write(_c, _e, cb) { cb(); } }); return child; } };
+}
+test('the restart backoff starts at 15 seconds, doubles, and is capped at 5 minutes', async () => {
+  assert.equal(RESTART_BACKOFF_BASE_MS, 15000);
+  assert.equal(RESTART_BACKOFF_MAX_MS, 5 * 60000);
+  const fake = silentProcess(), keepAlive = setInterval(() => {}, 100);
+  let now = 1_000_000;
+  const client = createCodexRateLimitsClient({ ...fake, executable: 'fixture', timeoutMs: 5, startupTimeoutMs: 5, clock: () => now });
+  try {
+    await assert.rejects(client.read(), { code: 'TIMEOUT' });
+    for (const wait of [15000, 30000, 60000, 120000, 240000, 300000, 300000]) {
+      now += wait - 1;
+      await assert.rejects(client.read(), { code: 'BACKOFF' }, 'still waiting at ' + (wait - 1) + ' ms');
+      now += 1;
+      await assert.rejects(client.read(), { code: 'TIMEOUT' }, 'relaunched after ' + wait + ' ms');
+    }
+    assert.equal(fake.children.length, 8);
+    assert.ok(fake.children.every(x => x.killed));
+  } finally { clearInterval(keepAlive); client.close(); }
+});
+test('a read the user asked for may relaunch during the backoff, automatic reads may not', async () => {
+  let answer = false;
+  const fake = fakeProcess(() => answer ? { result: result(55) } : null), keepAlive = setInterval(() => {}, 100);
+  let now = 1_000_000;
+  const client = createCodexRateLimitsClient({ ...fake, executable: 'fixture', timeoutMs: 5, clock: () => now });
+  // Two reads = three consecutive timeouts on one process: it is recycled.
+  const killProcess = async () => {
+    await assert.rejects(client.read(), { code: 'TIMEOUT' });
+    await assert.rejects(client.read(), { code: 'TIMEOUT' });
+  };
+  try {
+    await killProcess();                       // streak 1: 15 s backoff
+    now += 15000;
+    await killProcess();                       // streak 2: 30 s backoff from this launch
+    assert.equal(fake.children.length, 2);
+    answer = true;
+    now += USER_RELAUNCH_MIN_MS - 1;
+    await assert.rejects(client.read({ user: true }), { code: 'BACKOFF' }, 'even a click waits 15 s after a launch');
+    now += 1;
+    await assert.rejects(client.read(), { code: 'BACKOFF' }, 'an automatic read waits out the 30 s backoff');
+    assert.equal(fake.children.length, 2);
+    assert.equal((await client.read({ user: true })).windows[0].usedPercent, 55, 'a click relaunches right away');
+    assert.equal(fake.children.length, 3);
   } finally { clearInterval(keepAlive); client.close(); }
 });
 test('cancellation recycles the process without a restart backoff', async () => {
@@ -267,6 +314,15 @@ test('forced request behind normal read runs once after it; concurrent force cal
   assert.equal((await force1).subscription.windows[0].usedPercent, 2);
   assert.equal((await force2).subscription.windows[0].usedPercent, 2); assert.equal(calls, 2);
 });
+test('a user refresh reaches the reader and is not swallowed by an automatic read in flight', async t => {
+  const gate = defer(), seen = []; let fixture;
+  fixture = await serviceFixture(t, { readRateLimits: async options => { seen.push(!!options.user); if (seen.length === 1) await gate.promise; return fixture.value(seen.length); } });
+  const automatic = fixture.service.getQuota({ force: true });
+  const clicked = fixture.service.getQuota({ user: true });
+  gate.resolve(); await automatic;
+  assert.equal((await clicked).subscription.windows[0].usedPercent, 2);
+  assert.deepEqual(seen, [false, true]);
+});
 test('account change or logout cannot display a previous account or accept a late result', async t => {
   const gate = defer(); let calls = 0, fixture;
   fixture = await serviceFixture(t, { readRateLimits: async () => { calls++; if (calls === 2) await gate.promise; return fixture.value(11); } });
@@ -316,6 +372,16 @@ test('frontend prewarms while closed, retries failures, retains marked data, and
   ui.setResponse({ ok: true, subscription: { available: false, windows: [], status: 'unauthenticated' } });
   await ui.api.refresh(true); assert.doesNotMatch(ui.api.text({ windowDurationMins: 300 }), /80/);
   ui.listeners.pagehide(); assert.equal(ui.intervals.size, 0); assert.equal(ui.timeouts.size, 0);
+});
+test('opening the bubble asks for a user refresh; automatic refreshes do not', async () => {
+  const ui = frontend(); ui.api.setSubscriptionMode('subscription'); await tick();
+  assert.ok(ui.requests.includes('/api/quota?refresh=1'));
+  assert.ok(!ui.requests.includes('/api/quota?refresh=user'));
+  await ui.api.refresh(true, { user: true });
+  assert.equal(ui.requests.filter(url => url === '/api/quota?refresh=user').length, 1);
+  ui.api.settled();
+  for (const timer of [...ui.timeouts.values()]) timer.fn(); await tick();
+  assert.equal(ui.requests.filter(url => url === '/api/quota?refresh=user').length, 1, 'post-turn refreshes are automatic');
 });
 test('stale quota across the reset boundary stays explicitly historical, never becomes a fabricated refill', async () => {
   const ui = frontend(); await ui.api.refresh(true); ui.advance(3600001);
