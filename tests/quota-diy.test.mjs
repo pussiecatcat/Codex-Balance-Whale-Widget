@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
-import { quotaFromAppServer, createCodexRateLimitsClient, findCodexExecutable, codexSpawnArgs, readCodexRateLimits, resetCodexRateLimitsArgsCache } from '../runtime/codex-rate-limits.mjs';
+import { quotaFromAppServer, createCodexRateLimitsClient, findCodexExecutable, codexSpawnArgs, readCodexRateLimits, resetCodexRateLimitsArgsCache, quotaLaunchArgs } from '../runtime/codex-rate-limits.mjs';
 import { createInsightsService } from '../runtime/insights.mjs';
 
 import { planText, peakText } from '../desktop/ui/services/quota.js';
@@ -139,8 +139,9 @@ test('the Codex client initializes app-server and requests rate limits without a
   const sent = [];
   function spawnImpl(executable, args, options) {
     assert.equal(executable, 'mock-codex');
-    // codex-cli 0.120.0 起 --stdio 已被移除，现在先试 --listen stdio://。
-    assert.deepEqual(args, ['app-server', '--listen', 'stdio://']);
+    // codex-cli 0.120.0 起 --stdio 已被移除，现在先试 --listen stdio://；
+    // 子命令前带上关闭插件目录预取的覆盖值。
+    assert.deepEqual(args, ['-c', 'features.plugin_discovery_prefetch=false', 'app-server', '--listen', 'stdio://']);
     assert.equal(options.env.CODEX_HOME, 'C:/test-codex-home');
     const child = new EventEmitter();
     child.stdout = new PassThrough();
@@ -195,8 +196,8 @@ test('a Codex build that rejects --listen falls back to the legacy --stdio form'
   const result = await readCodexRateLimits({ codexHome: 'C:/test-codex-home', executable: 'legacy-mock-codex', spawnImpl });
   assert.equal(result.windows[0].usedPercent, 40, '回退后应拿到额度');
   assert.equal(attempts.length, 2, '应先试新写法再回退（实际 ' + attempts.length + ' 次）');
-  assert.deepEqual(attempts[0], ['app-server', '--listen', 'stdio://']);
-  assert.deepEqual(attempts[1], ['app-server', '--stdio']);
+  assert.deepEqual(attempts[0], quotaLaunchArgs(['app-server', '--listen', 'stdio://']));
+  assert.deepEqual(attempts[1], quotaLaunchArgs(['app-server', '--stdio']));
 
   // 记住可用的写法，第二次不再白试新写法。
   const before = attempts.length;
@@ -239,7 +240,7 @@ test('a cached arg form that is rejected again is renegotiated', async () => {
   rejecting = false;
   const result = await readCodexRateLimits({ codexHome: 'C:/test-codex-home', executable: 'upgraded-mock-codex', spawnImpl });
   assert.equal(result.windows[0].usedPercent, 40);
-  assert.deepEqual(attempts[attempts.length - 1], ['app-server', '--stdio']);
+  assert.deepEqual(attempts[attempts.length - 1], quotaLaunchArgs(['app-server', '--stdio']));
   resetCodexRateLimitsArgsCache();
 });
 

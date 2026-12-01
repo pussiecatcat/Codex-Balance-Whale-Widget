@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
-import { createCodexRateLimitsClient, resetCodexRateLimitsArgsCache } from '../runtime/codex-rate-limits.mjs';
+import { createCodexRateLimitsClient, resetCodexRateLimitsArgsCache, QUOTA_CONFIG_OVERRIDES, RESTART_BACKOFF_BASE_MS } from '../runtime/codex-rate-limits.mjs';
 import { statusView } from '../desktop/ui/shared/status-tones.js';
 import { createInsightsService } from '../runtime/insights.mjs';
 
@@ -63,11 +63,15 @@ test('server-initiated requests with a colliding id are not mistaken for replies
     assert.equal(spawned, 1);
   } finally { client.close(); }
 });
-test('transient RPC failure retries once on a new connection; authentication failure does not retry', async () => {
-  const fake = fakeProcess((_message, processCount) => processCount === 1 ? { error: { message: 'temporary outage' } } : { result: result(21) });
+test('an RPC error reply retries over the same process instead of restarting it; authentication failure does not retry', async () => {
+  const fake = fakeProcess(message => message.id === 2 ? { error: { code: -32603, message: 'temporary outage' } } : { result: result(21) });
   const client = createCodexRateLimitsClient({ ...fake, executable: 'fixture' });
-  try { assert.equal((await client.read()).windows[0].usedPercent, 21); assert.equal(fake.children.length, 2); }
-  finally { client.close(); }
+  try {
+    assert.equal((await client.read()).windows[0].usedPercent, 21);
+    assert.equal(fake.children.length, 1, 'an error reply must not kill and relaunch the app server');
+    assert.equal(fake.children[0].killed, false);
+    assert.equal(fake.sent.filter(x => x.method === 'initialize').length, 1);
+  } finally { client.close(); }
   const bad = fakeProcess(() => ({ error: { code: 401, message: 'Unauthorized secret must not leak' } }));
   const denied = createCodexRateLimitsClient({ ...bad, executable: 'fixture' });
   try {
@@ -75,20 +79,97 @@ test('transient RPC failure retries once on a new connection; authentication fai
     assert.equal(bad.children.length, 1);
   } finally { denied.close(); }
 });
-test('quota timeout and cancellation cannot leave an orphaned query process', async () => {
+test('repeated RPC error replies never relaunch the app server', async () => {
+  const fake = fakeProcess(() => ({ error: { code: -32603, message: 'still failing' } }));
+  const client = createCodexRateLimitsClient({ ...fake, executable: 'fixture' });
+  try {
+    for (let i = 0; i < 10; i++) await assert.rejects(client.read(), { code: 'UNAVAILABLE' });
+    assert.equal(fake.children.length, 1);
+    assert.equal(fake.sent.filter(x => x.method === 'initialize').length, 1);
+  } finally { client.close(); }
+});
+test('single RPC timeouts keep the process; only consecutive timeouts recycle it', async () => {
+  let answer = false;
+  const fake = fakeProcess(() => answer ? { result: result(44) } : null), keepAlive = setInterval(() => {}, 100);
+  let now = 1_000_000;
+  const client = createCodexRateLimitsClient({ ...fake, executable: 'fixture', timeoutMs: 15, clock: () => now });
+  try {
+    // One read = two attempts on the same connection: two timeouts, no restart.
+    await assert.rejects(client.read(), { code: 'TIMEOUT' });
+    assert.equal(fake.children.length, 1); assert.equal(fake.children[0].killed, false);
+    // A reply resets the streak, so a slow network does not accumulate toward a restart.
+    answer = true;
+    assert.equal((await client.read()).windows[0].usedPercent, 44);
+    answer = false;
+    await assert.rejects(client.read(), { code: 'TIMEOUT' });
+    assert.equal(fake.children[0].killed, false, 'two timeouts after a reply are below the limit');
+    // The third consecutive timeout recycles the process and starts the backoff.
+    await assert.rejects(client.read(), { code: 'TIMEOUT' });
+    assert.equal(fake.children[0].killed, true);
+    await assert.rejects(client.read(), { code: 'BACKOFF' });
+    assert.equal(fake.children.length, 1, 'no relaunch during the backoff');
+    now += RESTART_BACKOFF_BASE_MS;
+    answer = true;
+    assert.equal((await client.read()).windows[0].usedPercent, 44);
+    assert.equal(fake.children.length, 2);
+  } finally { clearInterval(keepAlive); client.close(); }
+  assert.ok(fake.children.every(x => x.killed));
+});
+test('a startup timeout or crash cannot leave an orphan or loop into relaunches', async () => {
   const fake = fakeProcess(() => null), keepAlive = setInterval(() => {}, 100);
-  const client = createCodexRateLimitsClient({ ...fake, executable: 'fixture', timeoutMs: 15 });
+  let now = 1_000_000;
+  const silent = { ...fake, spawnImpl: (...args) => { const child = fake.spawnImpl(...args); child.stdin = new Writable({ write(_c, _e, cb) { cb(); } }); return child; } };
+  const client = createCodexRateLimitsClient({ ...silent, executable: 'fixture', timeoutMs: 15, startupTimeoutMs: 15, clock: () => now });
   try {
     await assert.rejects(client.read(), { code: 'TIMEOUT' });
-    assert.equal(fake.children.length, 2); assert.ok(fake.children.every(x => x.killed));
-    const abort = new AbortController(), reading = client.read({ signal: abort.signal });
-    await tick(); abort.abort(); await assert.rejects(reading, { code: 'ABORTED' });
+    assert.equal(fake.children.length, 1, 'a dead process is not relaunched within the same read');
+    assert.ok(fake.children.every(x => x.killed));
+    // Backoff doubles with each unhealthy connection.
+    for (const wait of [RESTART_BACKOFF_BASE_MS, RESTART_BACKOFF_BASE_MS * 2]) {
+      await assert.rejects(client.read(), { code: 'BACKOFF' });
+      now += wait - 1;
+      await assert.rejects(client.read(), { code: 'BACKOFF' });
+      now += 1;
+      await assert.rejects(client.read(), { code: 'TIMEOUT' });
+    }
+    assert.equal(fake.children.length, 3);
     assert.ok(fake.children.every(x => x.killed));
   } finally { clearInterval(keepAlive); client.close(); }
 });
+test('cancellation recycles the process without a restart backoff', async () => {
+  const fake = fakeProcess(() => null), keepAlive = setInterval(() => {}, 100);
+  const client = createCodexRateLimitsClient({ ...fake, executable: 'fixture', timeoutMs: 10000 });
+  try {
+    const abort = new AbortController(), reading = client.read({ signal: abort.signal });
+    await tick(); abort.abort(); await assert.rejects(reading, { code: 'ABORTED' });
+    assert.ok(fake.children.every(x => x.killed));
+    const second = new AbortController(), again = client.read({ signal: second.signal });
+    await tick();
+    assert.equal(fake.children.length, 2, 'an aborted read is not a failure and does not delay the next launch');
+    second.abort(); await assert.rejects(again, { code: 'ABORTED' });
+  } finally { clearInterval(keepAlive); client.close(); }
+});
+test('an oversized output line is skipped without killing the process', async () => {
+  const fake = fakeProcess(), client = createCodexRateLimitsClient({ ...fake, executable: 'fixture' });
+  try {
+    await client.read();
+    // The oversized line arrives without its newline first, then its tail.
+    fake.children[0].stdout.write('{"method":"plugin/list","params":{"blob":"' + 'x'.repeat(3 * 1024 * 1024));
+    await tick();
+    fake.children[0].stdout.write('"}}\n');
+    await tick();
+    assert.equal(fake.children[0].killed, false);
+    assert.equal((await client.read()).windows[0].usedPercent, 20);
+    assert.equal(fake.children.length, 1);
+  } finally { client.close(); }
+});
 function argsFakeProcess(name, { rejectForms = [], serveForms = [] } = {}) {
   const attempts = [], sent = [];
-  const spawnImpl = (executable, args) => {
+  const spawnImpl = (executable, launched) => {
+    // Every launch carries the prefetch override ahead of the subcommand; the
+    // negotiation itself is about the subcommand form after it.
+    assert.deepEqual(launched.slice(0, QUOTA_CONFIG_OVERRIDES.length), [...QUOTA_CONFIG_OVERRIDES]);
+    const args = launched.slice(QUOTA_CONFIG_OVERRIDES.length);
     attempts.push(args);
     const rejected = rejectForms.some(form => form.join(' ') === args.join(' '));
     const served = serveForms.some(form => form.join(' ') === args.join(' '));
