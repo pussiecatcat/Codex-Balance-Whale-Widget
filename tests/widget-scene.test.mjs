@@ -57,3 +57,63 @@ test('notice queue replaces waits and serves queued items by priority', async ()
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(queue.current, null);
 });
+
+function ttlScene() {
+  const closed = [];
+  const frames = { front: {}, cancel() {}, close() {}, open(render, ready) { render({}); ready(); return Promise.resolve(true); } };
+  const scene = createBubbleSceneController({
+    frames, box: { classList: { add() {}, remove() {} } },
+    bindParts() {}, beforeRender() {}, afterCommit() {}, onAutoClose: () => closed.push(Date.now()), onSceneChange() {},
+  });
+  return { scene, closed };
+}
+
+test('an opened bubble closes itself after the idle TTL', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { scene, closed } = ttlScene();
+  scene.open('normal', () => {}, 8000);
+  await Promise.resolve(); await Promise.resolve();
+  t.mock.timers.tick(7999);
+  assert.equal(closed.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(closed.length, 1);
+});
+
+test('the idle TTL waits while the pointer rests on the bubble and restarts on leave', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { scene, closed } = ttlScene();
+  scene.open('normal', () => {}, 8000);
+  await Promise.resolve(); await Promise.resolve();
+  t.mock.timers.tick(5000);
+  scene.hold();
+  t.mock.timers.tick(60000);
+  assert.equal(closed.length, 0, 'reading the bubble keeps it open');
+  scene.release();
+  t.mock.timers.tick(7999);
+  assert.equal(closed.length, 0, 'leaving starts a full idle period');
+  t.mock.timers.tick(1);
+  assert.equal(closed.length, 1);
+});
+
+test('a bubble opened while the pointer is already on it starts counting on leave', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { scene, closed } = ttlScene();
+  scene.hold();
+  scene.open('normal', () => {}, 8000);
+  await Promise.resolve(); await Promise.resolve();
+  t.mock.timers.tick(20000);
+  assert.equal(closed.length, 0);
+  scene.release();
+  t.mock.timers.tick(8000);
+  assert.equal(closed.length, 1);
+});
+
+test('a TTL of 0 keeps the bubble open even after hover', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { scene, closed } = ttlScene();
+  scene.open('normal', () => {}, 0);
+  await Promise.resolve(); await Promise.resolve();
+  scene.hold(); scene.release();
+  t.mock.timers.tick(600000);
+  assert.equal(closed.length, 0);
+});

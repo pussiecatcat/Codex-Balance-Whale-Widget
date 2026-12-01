@@ -27,7 +27,7 @@ import { completionMode, completionPatch } from './shared/sound-model.js';
       { title: '提问与授权', ids: ['usage.events.question', 'usage.events.approval', 'usage.waitCharClose'] },
     ],
     bubble: [
-      { title: '显示', ids: ['size.bubbleOn', 'ui.bubbleShape'] },
+      { title: '显示', ids: ['size.bubbleOn', 'size.bubbleIdleCloseMs', 'ui.bubbleShape'] },
     ],
     position: [
       { title: '桌面避让', ids: ['size.scrollGapOn', 'size.scrollGapPx'] },

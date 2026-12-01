@@ -103,6 +103,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\rollback-packa
 1. 打开 Codex，等待角色出现。
 2. 点击角色，打开气泡。
 3. 点击气泡，查看下一条内容。在最后一条上再次点击，可收起气泡。气泡打开后再点角色，只会触发按压动画，不会切换内容。
+4. 气泡 8 秒内没有操作会自动收起；鼠标停在气泡上时暂停计时。可在高级设置的 **气泡 → 无操作自动收起** 中调整秒数，填 0 表示不自动收起。
 
 ### 切换数据来源
 
@@ -160,7 +161,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\rollback-packa
 
 1. 双击 `launchers/停用自动跟随.cmd`，停止随 Codex 启动的跟随任务。
 2. 从托盘菜单退出小龙娘（或运行 `node scripts/control.mjs stop`），确认没有残留进程。
-3. 删除插件安装目录（默认在 `%USERPROFILE%\.claude\pluginspi-balance-whale`，以你安装时的位置为准）。
+3. 删除插件安装目录（默认在 `%USERPROFILE%\plugins\api-balance-whale`，以你安装时的位置为准）。
 4. 如需彻底清除本地数据，删除 `%USERPROFILE%\.codex\whale-widget\`（包含账本、设置、角色与素材、日志）。
 5. 想保留数据只回退版本时，不要删除第 4 步的目录，按 [发布与回滚](docs/RELEASING.md#回滚) 操作。
 

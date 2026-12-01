@@ -69,3 +69,9 @@ test('save writes the size domain through the shared settings client instead of 
   assert.deepEqual(writes, [{ domain: 'size', changes: { scale: 1.5 }, force: true }]);
   assert.equal(f.errors.length, 0);
 });
+
+test('a settings-window change mirrors the bubble idle close time, including 0', () => {
+  assert.equal(mirrorSizeSettings({ bubbleIdleCloseMs: 15000 }, {}).bubbleIdleCloseMs, 15000);
+  assert.equal(mirrorSizeSettings({ bubbleIdleCloseMs: 0 }, {}).bubbleIdleCloseMs, 0);
+  assert.equal('bubbleIdleCloseMs' in mirrorSizeSettings({}, {}), false, 'an older size file keeps the live value');
+});

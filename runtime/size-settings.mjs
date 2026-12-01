@@ -11,10 +11,14 @@ export const SIZE_SETTINGS_DEFAULTS = Object.freeze({
   bubbleOn: true,
   turnCostOn: true,
   turnCostCloseMs: 5000,
+  bubbleIdleCloseMs: 8000,
   scrollGapOn: false,
   scrollGapPx: 17,
   menuBtnHide: false,
 });
+
+// 0 keeps the character bubble open until it is clicked away.
+export const BUBBLE_IDLE_CLOSE_MAX_MS = 600000;
 
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value);
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -54,6 +58,7 @@ export class SizeSettingsStore {
       bubbleOn: value.bubbleOn !== false,
       turnCostOn: value.turnCostOn !== false,
       turnCostCloseMs: finite(value.turnCostCloseMs) ? (value.turnCostCloseMs > 0 ? value.turnCostCloseMs : 0) : SIZE_SETTINGS_DEFAULTS.turnCostCloseMs,
+      bubbleIdleCloseMs: finite(value.bubbleIdleCloseMs) ? Math.min(BUBBLE_IDLE_CLOSE_MAX_MS, Math.max(0, Math.round(value.bubbleIdleCloseMs))) : SIZE_SETTINGS_DEFAULTS.bubbleIdleCloseMs,
       scrollGapOn: value.scrollGapOn === true,
       scrollGapPx: finite(value.scrollGapPx) ? Math.max(0, Math.round(value.scrollGapPx)) : SIZE_SETTINGS_DEFAULTS.scrollGapPx,
       menuBtnHide: value.menuBtnHide === true,

@@ -125,6 +125,22 @@ export const catalog = (() => {
       },
     },
     {
+      id: 'size.bubbleIdleCloseMs', page: 'bubble', tier: 1, domain: 'size',
+      label: '无操作自动收起', purpose: '点开的气泡一段时间没有操作就自动收起，不再一直挡住视野。',
+      type: 'number', unit: '秒', min: 0, max: 600, step: 1, scale: 1000,
+      defaultValue: 8, defaultSource: 'runtime/size-settings.mjs#SIZE_SETTINGS_DEFAULTS.bubbleIdleCloseMs',
+      store: '.dshw-size.json', key: 'bubbleIdleCloseMs', emptyValue: '缺省按 8000 毫秒处理',
+      read: 'GET /api/sound-settings', write: 'whaleDesktop.settings.write（size / usage）',
+      dependsOn: ['size.bubbleOn'], hotReload: 'immediate',
+      help: {
+        use: '点击角色打开的余额、额度气泡，超过这段时间没有点击就自动收起；订阅与 API 两种模式都适用。',
+        adjust: '0 到 600 秒，0 表示不自动收起、点到最后一条再收起。鼠标停在气泡上时暂停计时，移开后重新开始。',
+        apply: '点「保存更改」后，下一次打开或翻页的气泡生效。',
+        recommend: '先用 8 秒；想多看一会儿调到 15 秒。任务用量、提问和授权提示各有自己的停留规则，不受这里影响。',
+        example: '填 8 秒，底层保存 8000。',
+      },
+    },
+    {
       id: 'size.turnCostOn', page: 'sound', tier: 1, domain: 'size',
       label: '任务结束后显示用量', purpose: '一轮任务结束后弹出本轮用量气泡；它是「完成提醒」里气泡那一半。',
       type: 'note', note: '由上方「完成提醒」统一控制，这里只读，不再单独保存。',

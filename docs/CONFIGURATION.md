@@ -23,7 +23,7 @@
 > 本节由 `node scripts/generate-config-doc.mjs` 从 `desktop/ui/settings-catalog.js` 生成，
 > 不要手工编辑。改了目录请重新运行生成器，CI 用 `--check` 校验是否过期。
 
-当前共 60 个条目，其中一级快捷菜单直接展示 7 个，需要画布、只能回到挂件里细调的有 7 个。
+当前共 61 个条目，其中一级快捷菜单直接展示 8 个，需要画布、只能回到挂件里细调的有 7 个。
 
 ## 索引
 
@@ -35,6 +35,7 @@
 | `size.soundSet` | 音效组 | 声音与提醒 | 二级 | size | `soundSet` |
 | `size.usageMode` | 用量来源（旧字段） | 外观与显示 | 二级 | size | `usageMode` |
 | `size.bubbleOn` | 显示气泡 | 气泡内容 | 一级 | size | `bubbleOn` |
+| `size.bubbleIdleCloseMs` | 无操作自动收起 | 气泡内容 | 一级 | size | `bubbleIdleCloseMs` |
 | `size.turnCostOn` | 任务结束后显示用量 | 声音与提醒 | 一级 | size | `turnCostOn` |
 | `size.turnCostCloseMs` | 任务用量提示显示多久 | 声音与提醒 | 二级 | size | `turnCostCloseMs` |
 | `size.scrollGapOn` | 避开右侧滚动条 | 位置与交互 | 二级 | size | `scrollGapOn` |
@@ -492,6 +493,26 @@
 - 怎么调：开关。关闭不会改动你已经编辑好的气泡内容，重新打开即可恢复显示。
 - 什么时候生效：点「保存更改」后立即生效。
 - 适合怎么选：只想少打扰但仍要看关键数字时，用「完成提醒」选「仅气泡」比直接关掉更合适。
+
+#### `size.bubbleIdleCloseMs` — 无操作自动收起
+
+- **用途**：点开的气泡一段时间没有操作就自动收起，不再一直挡住视野。
+- **类型**：number，单位 秒，范围 0 – 600，步长 1，存储值 = 界面值 × 1000
+- **默认值**：8（来源 `runtime/size-settings.mjs#SIZE_SETTINGS_DEFAULTS.bubbleIdleCloseMs`）
+- **存储**：`.dshw-size.json` 的 `bubbleIdleCloseMs`
+- **读取**：`GET /api/sound-settings`
+- **修改**：`whaleDesktop.settings.write（size / usage）`
+- **依赖**：`size.bubbleOn`
+- **空值**：缺省按 8000 毫秒处理
+- **生效**：立即生效
+
+**`.help`**
+
+- 有什么用：点击角色打开的余额、额度气泡，超过这段时间没有点击就自动收起；订阅与 API 两种模式都适用。
+- 怎么调：0 到 600 秒，0 表示不自动收起、点到最后一条再收起。鼠标停在气泡上时暂停计时，移开后重新开始。
+- 什么时候生效：点「保存更改」后，下一次打开或翻页的气泡生效。
+- 适合怎么选：先用 8 秒；想多看一会儿调到 15 秒。任务用量、提问和授权提示各有自己的停留规则，不受这里影响。
+- 例子：填 8 秒，底层保存 8000。
 
 #### `ui.bubbleShape` — 气泡形状
 

@@ -2,6 +2,9 @@
 // content building and the effects that depend on account/menu state.
 export function createBubbleSceneController({ frames, box, bindParts, beforeRender, afterCommit, onAutoClose, onSceneChange }) {
   let timer = null;
+  // While the pointer rests on the bubble the user is reading it, so the
+  // auto-close countdown waits and starts over from the full TTL on leave.
+  let held = false;
   const controller = {
     scene: null,
     shown: false,
@@ -49,14 +52,24 @@ export function createBubbleSceneController({ frames, box, bindParts, beforeRend
           return;
         }
         afterCommit(true);
-        if (ttlMs > 0) timer = setTimeout(onAutoClose, ttlMs);
+        if (ttlMs > 0 && !held) timer = setTimeout(onAutoClose, ttlMs);
       });
     },
     timerFired() { timer = null; },
     resetTtl() {
       if (timer) clearTimeout(timer);
       timer = null;
-      if (controller.scene?.ttlMs > 0) timer = setTimeout(onAutoClose, controller.scene.ttlMs);
+      if (controller.scene?.ttlMs > 0 && !held) timer = setTimeout(onAutoClose, controller.scene.ttlMs);
+    },
+    hold() {
+      held = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+    release() {
+      if (!held) return;
+      held = false;
+      if (controller.shown) controller.resetTtl();
     },
   };
   return controller;
