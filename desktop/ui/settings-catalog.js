@@ -216,6 +216,22 @@ export const catalog = (() => {
         recommend: '觉得按钮碍眼时打开。',
       },
     },
+    {
+      id: 'size.menuIdleCloseMs', page: 'position', tier: 1, domain: 'size',
+      label: '菜单无操作自动收起', purpose: '打开的菜单一段时间没有操作就自动收起，不再一直浮在 Codex 上。',
+      type: 'number', unit: '秒', min: 0, max: 600, step: 1, scale: 1000,
+      defaultValue: 15, defaultSource: 'runtime/size-settings.mjs#SIZE_SETTINGS_DEFAULTS.menuIdleCloseMs',
+      store: '.dshw-size.json', key: 'menuIdleCloseMs', emptyValue: '缺省按 15000 毫秒处理',
+      read: 'GET /api/sound-settings', write: 'whaleDesktop.settings.write（size / usage）',
+      dependsOn: [], hotReload: 'immediate',
+      help: {
+        use: '点菜单按钮或右键打开的菜单，以及从菜单展开的角色、音效列表和记账面板，超过这段时间没有操作就一起收起。',
+        adjust: '0 到 600 秒，0 表示不自动收起。鼠标停在菜单上时暂停计时，移开后重新开始；在别处点击或打字不影响计时。从菜单打开的编辑器、确认框还开着时不会收起。',
+        apply: '点「保存更改」后立即生效，已经打开的菜单从现在起按新时长计时。',
+        recommend: '先用 15 秒；常在菜单里慢慢看记账时调长一些。',
+        example: '填 15 秒，底层保存 15000。',
+      },
+    },
 
     // ── UI 状态域：ui-state.json（dshw-* 字符串键）──────────────────────────
     {

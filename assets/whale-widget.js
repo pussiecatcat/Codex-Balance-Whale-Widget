@@ -35,6 +35,7 @@ createAudioEngine({ window: window, document: document });
 if (window.whaleDesktop?.testMode) { Object.assign(window, { WhaleRendering, WhaleMoney, WhaleQuota, WhaleFeedback, WhaleMediaGuard }); }
 
 import { createCharacterInteraction } from '/features/widget/character-interaction.js';
+import { createMenuIdleClose } from '/features/widget/menu-idle.js';
 import { createBubbleTemplateHelp } from '/features/widget/bubble-template-help.js';
 import { createConfirmDialog } from '/features/widget/confirm-dialog.js';
 import { createAssetHelpers } from '/features/widget/asset-helpers.js';
@@ -2350,7 +2351,7 @@ import {
       getSizeSettings: function () { return {
         scale: state.scale, sound: soundOn, vol: soundVol, soundSet: soundSet,
         usageMode: usageMode, bubbleOn: bubbleOn, turnCostOn: turnCostOn,
-        turnCostCloseMs: turnCostCloseMs, bubbleIdleCloseMs: bubbleIdleCloseMs, scrollGapOn: scrollGapOn,
+        turnCostCloseMs: turnCostCloseMs, bubbleIdleCloseMs: bubbleIdleCloseMs, menuIdleCloseMs: menuIdleCloseMs, scrollGapOn: scrollGapOn,
         scrollGapPx: scrollGapPx, menuBtnHide: menuBtnHide
       }; },
       getPosition: function () { return { state: state, viewport: viewport(),
@@ -2368,6 +2369,8 @@ import {
     var turnCostCloseMs = 5000;
     // Idle auto-close for the bubbles the user opens by clicking the character.
     var bubbleIdleCloseMs = 8000;
+    // Idle auto-close for the menu and its panels (size.menuIdleCloseMs).
+    var menuIdleCloseMs = 15000;
     var costBubbleActive = false;
     var scrollGapOn = false;
     var scrollGapPx = 17;
@@ -2484,14 +2487,18 @@ import {
         if (menuOpen) positionMenu();
       });
     }).observe(menuBox);
+    var menuIdle = createMenuIdleClose({ document: document, scope: uiScope, regions: function () { return [menuBox, rolePanel, audioGroupPanel]; },
+      getDelay: function () { return menuIdleCloseMs; }, isOpen: function () { return menuOpen; }, close: function () { closeMenu(); } });
     function toggleMenu() {
       menuOpen = !menuOpen;
       if (menuOpen) positionMenu();
       menuBox.classList.toggle('dshwv-menu-open', menuOpen);
       if (menuOpen) showMenuButton();
       if (!menuOpen) closeUsagePanel();
+      if (menuIdle) { if (menuOpen) menuIdle.opened(); else menuIdle.closed(); }
     }
     function closeMenu() {
+      if (menuIdle) menuIdle.closed();
       menuOpen = false;
       if (menuPositionFrame) cancelAnimationFrame(menuPositionFrame);
       menuPositionFrame = 0;
@@ -2529,6 +2536,7 @@ import {
           // saved over the new value by the next drag or menu change.
           menuBtnHide = mirrored.menuBtnHide;
           if (typeof mirrored.bubbleIdleCloseMs === 'number') bubbleIdleCloseMs = mirrored.bubbleIdleCloseMs;
+          if (typeof mirrored.menuIdleCloseMs === 'number') { menuIdleCloseMs = mirrored.menuIdleCloseMs; menuIdle.settingsChanged(); }
           applyMenuBtnHideUI(); settle(); syncLevel1Controls();
           WhaleRendering.refitBubble();
         }).catch(assetFailure);
@@ -3009,6 +3017,7 @@ import {
       if (d && typeof d.bubbleIdleCloseMs === 'number') {
         bubbleIdleCloseMs = d.bubbleIdleCloseMs > 0 ? d.bubbleIdleCloseMs : 0;
       }
+      if (d && typeof d.menuIdleCloseMs === 'number') menuIdleCloseMs = d.menuIdleCloseMs > 0 ? d.menuIdleCloseMs : 0;
       if (d && typeof d.scrollGapOn === 'boolean') {
         scrollGapOn = d.scrollGapOn;
       }

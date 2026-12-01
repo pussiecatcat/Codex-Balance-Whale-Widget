@@ -18,6 +18,9 @@ function normalizeHostState(packet, { platform = process.platform } = {}) {
     modal: packet.modal === true,
     attached: packet.attached === true,
     nativeFollowing: !mac && packet.nativeFollowing === true,
+    // macOS stacking hints from the window probe (see mode-controller.cjs).
+    hostFrontmost: packet.hostFrontmost === true,
+    overlayPlaced: typeof packet.overlayPlaced === 'boolean' ? packet.overlayPlaced : null,
     followMode: typeof packet.followMode === 'string' && packet.followMode ? packet.followMode : mac ? 'macos-cgwindow-poll' : packet.nativeFollowing ? 'native' : 'windows-poll',
     bounds,
     dpi: Number.isFinite(packet.dpi) && packet.dpi > 0 ? packet.dpi : null,

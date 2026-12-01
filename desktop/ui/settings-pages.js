@@ -31,7 +31,7 @@ import { completionMode, completionPatch } from './shared/sound-model.js';
     ],
     position: [
       { title: '桌面避让', ids: ['size.scrollGapOn', 'size.scrollGapPx'] },
-      { title: '菜单', ids: ['size.menuBtnHide'] },
+      { title: '菜单', ids: ['size.menuBtnHide', 'size.menuIdleCloseMs'] },
     ],
     api: [
       { title: '预警与预算', ids: ['usage.alertOn', 'usage.alertBelow', 'usage.budgetOn', 'usage.budgetAmount', 'usage.alertAutoClose', 'usage.alertTtlSec'] },

@@ -167,6 +167,7 @@ const mode = createModeController({
   syncNativeViewport, visibilityController, diagnostics, quit: () => app.quit(),
   hideManuallyOff: () => { manuallyHidden = false; },
   updateTray: () => trayController.update(),
+  isAppFocused: () => !!BrowserWindow.getFocusedWindow(),
 });
 const appActions = createAppActions({
   app, dialog, getWindow: () => window, dataDir, save, mode,

@@ -5,6 +5,7 @@ import Foundation
 
 struct Options {
     var bundleIDs: Set<String>
+    var overlayBundleIDs: Set<String>
     var appPath: String?
     var intervalMilliseconds = 16
     var once = false
@@ -36,8 +37,13 @@ func parseOptions() -> Options {
         identifiers = ["com.openai.codex"]
     }
     let interval = optionValues("--interval-ms").last.flatMap(Int.init) ?? 16
+    var overlays = optionValues("--overlay-bundle-id")
+    if overlays.isEmpty {
+        overlays = ["com.api-balance-whale.codex.desktop"]
+    }
     return Options(
         bundleIDs: Set(identifiers.filter { !$0.isEmpty }),
+        overlayBundleIDs: Set(overlays.filter { !$0.isEmpty }),
         appPath: optionValues("--app-path").last ?? environment["WHALE_CODEX_APP_PATH"],
         intervalMilliseconds: max(8, interval),
         once: CommandLine.arguments.contains("--once")
@@ -87,20 +93,69 @@ func matchingProcessIDs(_ options: Options) -> [pid_t] {
     }
 }
 
+func overlayProcessIDs(_ options: Options) -> Set<pid_t> {
+    var pids = Set<pid_t>()
+    for bundleID in options.overlayBundleIDs {
+        for application in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) {
+            pids.insert(application.processIdentifier)
+        }
+    }
+    return pids
+}
+
 struct HostWindow {
     let windowNumber: UInt32
     let ownerPID: pid_t
     let bounds: CGRect
 }
 
-func hostWindow(for processIDs: [pid_t]) -> HostWindow? {
-    let processIDs = Set(processIDs)
-    guard !processIDs.isEmpty,
-          let rawWindows = CGWindowListCopyWindowInfo(
-              [.optionOnScreenOnly, .excludeDesktopElements],
-              kCGNullWindowID
-          ) as? [[String: Any]]
+struct StackedWindow {
+    let windowNumber: UInt32
+    let ownerPID: pid_t
+    let area: CGFloat
+}
+
+func onScreenWindows() -> [[String: Any]] {
+    CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+}
+
+// Visible normal-level windows, front to back, down to the host window.
+func normalWindows(_ rawWindows: [[String: Any]], through hostWindowNumber: UInt32) -> [StackedWindow] {
+    var stack: [StackedWindow] = []
+    for info in rawWindows {
+        guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t,
+              let windowNumber = info[kCGWindowNumber as String] as? UInt32,
+              let boundsDictionary = info[kCGWindowBounds as String] as? NSDictionary,
+              let width = boundsDictionary["Width"] as? CGFloat,
+              let height = boundsDictionary["Height"] as? CGFloat,
+              (info[kCGWindowLayer as String] as? Int ?? 0) == 0,
+              (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.01
+        else { continue }
+        stack.append(StackedWindow(windowNumber: windowNumber, ownerPID: ownerPID, area: width * height))
+        if windowNumber == hostWindowNumber { break }
+    }
+    return stack
+}
+
+// Whether the widget overlay sits directly above the host window: in front of
+// it, with nothing but the widget's own windows in between. nil when either
+// window is not a visible normal-level window (for example while the overlay
+// floats above everything because Codex is the active app).
+func overlayPlaced(host: HostWindow?, overlayPIDs: Set<pid_t>, stack: [StackedWindow]) -> Bool? {
+    guard let host, !overlayPIDs.isEmpty,
+          let hostIndex = stack.firstIndex(where: { $0.windowNumber == host.windowNumber })
     else { return nil }
+    let overlayIndex = stack.indices
+        .filter { overlayPIDs.contains(stack[$0].ownerPID) }
+        .max { stack[$0].area < stack[$1].area }
+    guard let overlayIndex else { return nil }
+    if overlayIndex > hostIndex { return false }
+    return stack[(overlayIndex + 1)..<hostIndex].allSatisfy { overlayPIDs.contains($0.ownerPID) }
+}
+
+func hostWindow(for processIDs: [pid_t], in rawWindows: [[String: Any]]) -> HostWindow? {
+    let processIDs = Set(processIDs)
+    guard !processIDs.isEmpty else { return nil }
 
     let candidates: [HostWindow] = rawWindows.compactMap { info in
         guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t,
@@ -139,16 +194,25 @@ var lastBounds = CGRect.zero
 var lastEncoded = ""
 var lastHeartbeat = Date.distantPast
 var cachedProcessIDs: [pid_t] = []
+var cachedOverlayPIDs = Set<pid_t>()
 var lastProcessScan = Date.distantPast
 
-while true {
+func sample() {
     autoreleasepool {
         if Date().timeIntervalSince(lastProcessScan) >= 0.25 {
             cachedProcessIDs = matchingProcessIDs(options)
+            cachedOverlayPIDs = overlayProcessIDs(options)
             lastProcessScan = Date()
         }
         let processIDs = cachedProcessIDs
-        let window = hostWindow(for: processIDs)
+        let rawWindows = processIDs.isEmpty ? [] : onScreenWindows()
+        let window = hostWindow(for: processIDs, in: rawWindows)
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let hostFrontmost = frontmostPID.map { processIDs.contains($0) } ?? false
+        // While Codex is active the overlay floats and its order is not used.
+        let placed = hostFrontmost ? nil : window.flatMap {
+            overlayPlaced(host: $0, overlayPIDs: cachedOverlayPIDs, stack: normalWindows(rawWindows, through: $0.windowNumber))
+        }
         if let window {
             lastWindowNumber = window.windowNumber
             lastOwnerPID = window.ownerPID
@@ -166,6 +230,8 @@ while true {
             "visible": visible,
             "attached": visible,
             "nativeFollowing": false,
+            "hostFrontmost": hostFrontmost,
+            "overlayPlaced": placed.map { $0 as Any } ?? NSNull(),
             "followMode": "macos-cgwindow-poll",
             "dpi": 72.0 * scale,
             "bounds": [
@@ -193,7 +259,17 @@ while true {
             FileHandle.standardError.write(Data("window probe serialization failed\n".utf8))
         }
     }
+}
 
-    if options.once { break }
-    Thread.sleep(forTimeInterval: Double(options.intervalMilliseconds) / 1000.0)
+if options.once {
+    sample()
+} else {
+    // Sample from a timer on the main run loop instead of a sleep loop:
+    // NSWorkspace only updates frontmostApplication when its notifications are
+    // delivered by this run loop, and a sleeping loop would freeze
+    // hostFrontmost at its first value.
+    let timer = Timer(timeInterval: Double(options.intervalMilliseconds) / 1000.0, repeats: true) { _ in sample() }
+    RunLoop.main.add(timer, forMode: .common)
+    sample()
+    RunLoop.main.run()
 }

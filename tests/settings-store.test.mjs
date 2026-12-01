@@ -293,4 +293,9 @@ test('the size store defaults and clamps the bubble idle close time', async () =
   assert.equal(store.normalize({ bubbleIdleCloseMs: 0 }).bubbleIdleCloseMs, 0, '0 means never close');
   assert.equal(store.normalize({ bubbleIdleCloseMs: -5 }).bubbleIdleCloseMs, 0);
   assert.equal(store.normalize({ bubbleIdleCloseMs: 9e9 }).bubbleIdleCloseMs, 600000);
+  assert.equal(SIZE_SETTINGS_DEFAULTS.menuIdleCloseMs, 15000);
+  assert.equal(store.normalize({}).menuIdleCloseMs, 15000, 'an existing size file without the key gets the default');
+  assert.equal(store.normalize({ menuIdleCloseMs: 0 }).menuIdleCloseMs, 0, '0 means the menu stays open');
+  assert.equal(store.normalize({ menuIdleCloseMs: -5 }).menuIdleCloseMs, 0);
+  assert.equal(store.normalize({ menuIdleCloseMs: 9e9 }).menuIdleCloseMs, 600000);
 });
