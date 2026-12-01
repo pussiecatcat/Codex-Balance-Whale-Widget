@@ -119,9 +119,10 @@ func onScreenWindows() -> [[String: Any]] {
     CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
 }
 
-// Visible normal-level windows, front to back.
-func normalWindows(_ rawWindows: [[String: Any]]) -> [StackedWindow] {
-    rawWindows.compactMap { info in
+// Visible normal-level windows, front to back, down to the host window.
+func normalWindows(_ rawWindows: [[String: Any]], through hostWindowNumber: UInt32) -> [StackedWindow] {
+    var stack: [StackedWindow] = []
+    for info in rawWindows {
         guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t,
               let windowNumber = info[kCGWindowNumber as String] as? UInt32,
               let boundsDictionary = info[kCGWindowBounds as String] as? NSDictionary,
@@ -129,9 +130,11 @@ func normalWindows(_ rawWindows: [[String: Any]]) -> [StackedWindow] {
               let height = boundsDictionary["Height"] as? CGFloat,
               (info[kCGWindowLayer as String] as? Int ?? 0) == 0,
               (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.01
-        else { return nil }
-        return StackedWindow(windowNumber: windowNumber, ownerPID: ownerPID, area: width * height)
+        else { continue }
+        stack.append(StackedWindow(windowNumber: windowNumber, ownerPID: ownerPID, area: width * height))
+        if windowNumber == hostWindowNumber { break }
     }
+    return stack
 }
 
 // Whether the widget overlay sits directly above the host window: in front of
@@ -205,7 +208,11 @@ func sample() {
         let rawWindows = processIDs.isEmpty ? [] : onScreenWindows()
         let window = hostWindow(for: processIDs, in: rawWindows)
         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let placed = overlayPlaced(host: window, overlayPIDs: cachedOverlayPIDs, stack: normalWindows(rawWindows))
+        let hostFrontmost = frontmostPID.map { processIDs.contains($0) } ?? false
+        // While Codex is active the overlay floats and its order is not used.
+        let placed = hostFrontmost ? nil : window.flatMap {
+            overlayPlaced(host: $0, overlayPIDs: cachedOverlayPIDs, stack: normalWindows(rawWindows, through: $0.windowNumber))
+        }
         if let window {
             lastWindowNumber = window.windowNumber
             lastOwnerPID = window.ownerPID
@@ -223,7 +230,7 @@ func sample() {
             "visible": visible,
             "attached": visible,
             "nativeFollowing": false,
-            "hostFrontmost": frontmostPID.map { processIDs.contains($0) } ?? false,
+            "hostFrontmost": hostFrontmost,
             "overlayPlaced": placed.map { $0 as Any } ?? NSNull(),
             "followMode": "macos-cgwindow-poll",
             "dpi": 72.0 * scale,
