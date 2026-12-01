@@ -23,7 +23,7 @@
 > 本节由 `node scripts/generate-config-doc.mjs` 从 `desktop/ui/settings-catalog.js` 生成，
 > 不要手工编辑。改了目录请重新运行生成器，CI 用 `--check` 校验是否过期。
 
-当前共 61 个条目，其中一级快捷菜单直接展示 8 个，需要画布、只能回到挂件里细调的有 7 个。
+当前共 62 个条目，其中一级快捷菜单直接展示 9 个，需要画布、只能回到挂件里细调的有 7 个。
 
 ## 索引
 
@@ -41,6 +41,7 @@
 | `size.scrollGapOn` | 避开右侧滚动条 | 位置与交互 | 二级 | size | `scrollGapOn` |
 | `size.scrollGapPx` | 避让距离 | 位置与交互 | 二级 | size | `scrollGapPx` |
 | `size.menuBtnHide` | 隐藏菜单按钮 | 位置与交互 | 二级 | size | `menuBtnHide` |
+| `size.menuIdleCloseMs` | 菜单无操作自动收起 | 位置与交互 | 一级 | size | `menuIdleCloseMs` |
 | `ui.accountView` | 数据来源 | 外观与显示 | 一级 | displayMode | `mode` |
 | `ui.role` | 角色 | 外观与显示 | 一级 | ui | `dshw-role` |
 | `ui.displayCurrency` | 显示币种 | 外观与显示 | 二级 | ui | `dshw-display-currency` |
@@ -638,6 +639,25 @@
 - 怎么调：开关。隐藏后仍可通过右键鲸鱼打开菜单，菜单不会失联。
 - 什么时候生效：点「保存更改」后立即生效。
 - 适合怎么选：觉得按钮碍眼时打开。
+
+#### `size.menuIdleCloseMs` — 菜单无操作自动收起
+
+- **用途**：打开的菜单一段时间没有操作就自动收起，不再一直浮在 Codex 上。
+- **类型**：number，单位 秒，范围 0 – 600，步长 1，存储值 = 界面值 × 1000
+- **默认值**：15（来源 `runtime/size-settings.mjs#SIZE_SETTINGS_DEFAULTS.menuIdleCloseMs`）
+- **存储**：`.dshw-size.json` 的 `menuIdleCloseMs`
+- **读取**：`GET /api/sound-settings`
+- **修改**：`whaleDesktop.settings.write（size / usage）`
+- **空值**：缺省按 15000 毫秒处理
+- **生效**：立即生效
+
+**`.help`**
+
+- 有什么用：点菜单按钮或右键打开的菜单，以及从菜单展开的角色、音效列表和记账面板，超过这段时间没有操作就一起收起。
+- 怎么调：0 到 600 秒，0 表示不自动收起。鼠标停在菜单上时暂停计时，移开后重新开始；在别处点击或打字不影响计时。从菜单打开的编辑器、确认框还开着时不会收起。
+- 什么时候生效：点「保存更改」后立即生效，已经打开的菜单从现在起按新时长计时。
+- 适合怎么选：先用 15 秒；常在菜单里慢慢看记账时调长一些。
+- 例子：填 15 秒，底层保存 15000。
 
 #### `ui.pos` — 挂件位置
 

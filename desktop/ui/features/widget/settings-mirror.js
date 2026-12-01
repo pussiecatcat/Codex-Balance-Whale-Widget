@@ -11,5 +11,8 @@ export function mirrorSizeSettings(saved, target = {}) {
   if (typeof saved.bubbleIdleCloseMs === 'number' && Number.isFinite(saved.bubbleIdleCloseMs)) {
     target.bubbleIdleCloseMs = Math.max(0, saved.bubbleIdleCloseMs);
   }
+  if (typeof saved.menuIdleCloseMs === 'number' && Number.isFinite(saved.menuIdleCloseMs)) {
+    target.menuIdleCloseMs = Math.max(0, saved.menuIdleCloseMs);
+  }
   return target;
 }

@@ -28,6 +28,7 @@ function createModeController({
   diagnostics = { sample() {} },
   quit = () => {},
   hideManuallyOff = () => {},
+  isAppFocused = () => false,
 }) {
   const isMac = platform === 'darwin';
   const state = {
@@ -39,8 +40,31 @@ function createModeController({
     hostSequence: -1,
     hostHeartbeat: 0,
     lastHost: initialHost,
+    // macOS follow mode: 'floating' while Codex is the active app, 'normal'
+    // (ordered directly above the Codex window) while another app is.
+    macLevel: 'floating',
   };
   const win = () => getWindow();
+
+  // A floating overlay stays above every other app, so a browser covering Codex
+  // would still show the whale. While Codex is active the overlay floats (no
+  // flicker as Codex raises its window); once another app is active it drops
+  // to the normal level and is ordered right above the Codex window, so windows
+  // covering Codex cover the whale too. Our own app being active changes
+  // nothing: the user is working with the whale or its settings.
+  function stackOnMac(host) {
+    if (!host.visible || isAppFocused()) return;
+    if (host.hostFrontmost) {
+      if (state.macLevel !== 'floating') { win().setAlwaysOnTop(true, 'floating'); state.macLevel = 'floating'; }
+      return;
+    }
+    const dropped = state.macLevel !== 'normal';
+    if (dropped) { win().setAlwaysOnTop(false); state.macLevel = 'normal'; }
+    if (!dropped && host.overlayPlaced !== false) return;
+    if (!/^[1-9][0-9]*$/.test(host.window)) return;
+    try { win().moveAbove('window:' + host.window + ':0'); }
+    catch { /* the Codex window closed since the probe sampled it */ }
+  }
 
   async function setHost(host) {
     host = normalizedHost(host, { platform });
@@ -76,6 +100,7 @@ function createModeController({
     if (!host.hostAlive) { if (win()) quit(); return; }
     if (!win()) return;
     if (host.attached) markStartup('attached');
+    if (isMac) stackOnMac(host);
     // Native events own position. Only Electron may resize its non-resizable
     // viewport; it updates the corresponding native min/max tracking sizes.
     state.appliedNativeSize = syncNativeViewport(host, win(), screen, state.appliedNativeSize);
@@ -106,6 +131,7 @@ function createModeController({
       // Native ownership must finish changing before Electron changes geometry.
       state.modePending = true; hideManuallyOff(); visibility(); return true;
     }
+    state.macLevel = 'floating';
     if (mode === 'standalone') { win().setBounds(screen.getPrimaryDisplay().workArea); win().setAlwaysOnTop(true, 'floating'); }
     else { win().setAlwaysOnTop(isMac, 'floating'); if (state.lastHost) void setHost({ ...state.lastHost, serial: undefined }); }
     win().webContents.send('whale-desktop-mode', mode); show(); updateTray(); return true;

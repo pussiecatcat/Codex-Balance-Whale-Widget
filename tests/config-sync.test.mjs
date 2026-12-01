@@ -74,4 +74,7 @@ test('a settings-window change mirrors the bubble idle close time, including 0',
   assert.equal(mirrorSizeSettings({ bubbleIdleCloseMs: 15000 }, {}).bubbleIdleCloseMs, 15000);
   assert.equal(mirrorSizeSettings({ bubbleIdleCloseMs: 0 }, {}).bubbleIdleCloseMs, 0);
   assert.equal('bubbleIdleCloseMs' in mirrorSizeSettings({}, {}), false, 'an older size file keeps the live value');
+  assert.equal(mirrorSizeSettings({ menuIdleCloseMs: 30000 }, {}).menuIdleCloseMs, 30000);
+  assert.equal(mirrorSizeSettings({ menuIdleCloseMs: 0 }, {}).menuIdleCloseMs, 0);
+  assert.equal('menuIdleCloseMs' in mirrorSizeSettings({}, {}), false);
 });
