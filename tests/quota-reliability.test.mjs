@@ -366,9 +366,9 @@ test('frontend prewarms while closed, retries failures, retains marked data, and
   ui.advance(31000); for (const timer of ui.intervals.values()) timer.fn(); await tick();
   assert.equal(ui.requests.filter(url => url.startsWith('/api/quota')).length, 2, 'closed bubbles still prefetch');
   ui.fail(true); await ui.api.refresh(true);
-  assert.match(ui.api.text({ windowDurationMins: 300 }), /80\.0%.*上次数据/);
+  assert.match(ui.api.text({ windowDurationMins: 300 }), /80\.0%.*（待同步）/);
   ui.fail(false); ui.advance(3001); for (const timer of ui.intervals.values()) timer.fn(); await tick();
-  assert.doesNotMatch(ui.api.text({ windowDurationMins: 300 }), /上次数据/);
+  assert.doesNotMatch(ui.api.text({ windowDurationMins: 300 }), /（待同步）/);
   ui.setResponse({ ok: true, subscription: { available: false, windows: [], status: 'unauthenticated' } });
   await ui.api.refresh(true); assert.doesNotMatch(ui.api.text({ windowDurationMins: 300 }), /80/);
   ui.listeners.pagehide(); assert.equal(ui.intervals.size, 0); assert.equal(ui.timeouts.size, 0);
@@ -386,7 +386,7 @@ test('opening the bubble asks for a user refresh; automatic refreshes do not', a
 test('stale quota across the reset boundary stays explicitly historical, never becomes a fabricated refill', async () => {
   const ui = frontend(); await ui.api.refresh(true); ui.advance(3600001);
   const text = ui.api.text({ windowDurationMins: 300 });
-  assert.match(text, /80\.0%.*等待额度更新.*上次数据/); assert.doesNotMatch(text, /100\.0%/);
+  assert.match(text, /80\.0%.*等待额度更新.*（待同步）/); assert.doesNotMatch(text, /100\.0%/);
 });
 test('ChatGPT login is decided by auth.json, not an environment API key or provider selection', async t => {
   let calls = 0, fixture;

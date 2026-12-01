@@ -92,11 +92,11 @@ test('DIY quota module counts down independently and labels missing or stale dat
   assert.match(quotaText({ type: 'quota', windowDurationMins: 300 }, { windows: [] }, now), /未观测/);
   assert.match(quotaText({ type: 'quota', windowDurationMins: 300 }, {
     source: 'local-session', windows: [{ windowDurationMins: 300, usedPercent: 40, resetsAt: now + 10000, observedAt: now - 16 * 60000 }],
-  }, now), /60\.0%.*上次数据，待同步/);
+  }, now), /60\.0%.*（待同步）$/);
   assert.match(quotaText({ type: 'quota', windowDurationMins: 300 }, {
     source: 'codex-app-server', observedAt: now - 3 * 60000,
     windows: [{ windowDurationMins: 300, usedPercent: 40, resetsAt: now + 10000 }],
-  }, now), /60\.0%.*上次数据，待同步/);
+  }, now), /60\.0%.*（待同步）$/);
 });
 
 test('quota tide state exposes remaining percentage and urgency tone', () => {
