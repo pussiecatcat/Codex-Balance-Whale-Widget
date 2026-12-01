@@ -53,10 +53,25 @@ export class NoticePublisher {
     const pending = [...this.waits.values()].sort((a, b) => b.ts - a.ts)[0] || null;
     return { ok: true, revision: this.waitRevision, pending: pending ? { ...pending } : null };
   }
+  // Accounts whose turn notices belong on screen now. API turns are keyed by
+  // the configured endpoint and key; subscription turns by the local Codex
+  // identity (TurnAccounting.beginTurn). Either one is the current user, so a
+  // notice from the other ledger must not be dropped as "another account".
+  #currentContexts() {
+    const contexts = [];
+    try { contexts.push(this.config.resolve()); } catch { /* a broken API config still leaves the identity */ }
+    try {
+      const identity = this.config.identityContext?.();
+      if (identity?.accountId && !contexts.some(c => c.accountId === identity.accountId)) contexts.push(identity);
+    } catch { /* identity is optional for API-only fixtures */ }
+    return contexts;
+  }
+  #isCurrentAccount(accountId) {
+    return this.#currentContexts().some(c => c.accountId === accountId);
+  }
   lastTurn() {
     const last = readJson(this.#lastFile, { ok: true, seq: 0, turn: null, amount: null, tokens: null, ts: null });
-    const c = this.config.resolve();
-    if (last.accountId && last.accountId !== c.accountId) return { ok: true, seq: last.seq, turn: null, amount: null, tokens: null, ts: null };
+    if (last.accountId && !this.#isCurrentAccount(last.accountId)) return { ok: true, seq: last.seq, turn: null, amount: null, tokens: null, ts: null };
     return last;
   }
   isOutcomeCancelled(id) { return this.#cancelledOutcomes.has(id); }
@@ -75,10 +90,12 @@ export class NoticePublisher {
     if(this.#cancelledOutcomes.size>256)this.#cancelledOutcomes.delete(this.#cancelledOutcomes.values().next().value);
     const session=meta.sessionId||meta.id, waiting=this.noticeTimers.get(session);
     if(waiting?.id===meta.id){clearTimeout(waiting.timer);this.noticeTimers.delete(session);}
-    let c;try{c=this.config.resolve();}catch{return;}
+    const contexts=this.#currentContexts();if(!contexts.length)return;
     const patch={outcome:'aborted',completionKind:'cancelled',failureKind:null,notify:!meta.historical&&!meta.isSubagent};
-    for(const scope of new Set([this.balance.getActiveScope(),this.balance.scope(c,c.setting.currency)])){
-      if(!scope?.startsWith(c.accountId+'-'))continue;
+    const scopes=new Set([this.balance.getActiveScope()]);
+    for(const c of contexts){scopes.add(this.balance.scope(c,c.setting.currency));if(this.balance.currencyFor)scopes.add(this.balance.scope(c,this.balance.currencyFor(c)));}
+    for(const scope of scopes){
+      if(!contexts.some(c=>scope?.startsWith(c.accountId+'-')))continue;
       const found=this.ledger.find(scope,{id:meta.id});
       if(found?.outcome==='failed'){this.ledger.revise(scope,meta.id,patch);this.queueNotice(scope,{...found,...patch});}
     }
@@ -102,9 +119,7 @@ export class NoticePublisher {
   publishNotice(scope, id) {
     const event = this.ledger.find(scope, { id });
     if (!event || event.noticePublished || !event.notify || this.closed) return;
-    let config;
-    try { config = this.config.resolve(); } catch { return; }
-    if (config.accountId !== event.accountId) return;
+    if (!this.#isCurrentAccount(event.accountId)) return;
     if (!['success','cancelled','failed'].includes(event.completionKind)) return;
     const seq = Number(readJson(this.#lastFile, { seq: 0 }).seq || 0) + 1;
     this.ledger.revise(scope, id, { noticePublished: true });
