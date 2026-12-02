@@ -1,5 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomicSync } from '../lib/atomic-write.mjs';
+export function saveMacReceipt(dataDir, receipt) {
+  const content = JSON.stringify(receipt, null, 2);
+  writeFileAtomicSync(path.join(receipt.backupDir, 'receipt.json'), content, { flush: true });
+  writeFileAtomicSync(path.join(dataDir, 'macos-rollback-receipt.json'), content, { flush: true });
+}
 export function backupMacInstall({ dataDir, pluginRoot, plistPath, installId }) {
   const backupDir = path.join(dataDir, 'backups', 'macos-' + installId);
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
@@ -17,7 +23,6 @@ export function backupMacInstall({ dataDir, pluginRoot, plistPath, installId }) 
     fs.cpSync(previous.pluginRoot, sourceBackup, { recursive: true, filter: source => !excluded.has(path.basename(source)) });
   }
   const receipt = { version: 1, installId, createdAt: new Date().toISOString(), backupDir, previous, sourceBackup, plistPath: oldPlist, operational, hadInstall: !!previous };
-  fs.writeFileSync(path.join(backupDir, 'receipt.json'), JSON.stringify(receipt, null, 2), { mode: 0o600 });
-  fs.writeFileSync(path.join(dataDir, 'macos-rollback-receipt.json'), JSON.stringify(receipt, null, 2), { mode: 0o600 });
+  saveMacReceipt(dataDir, receipt);
   return receipt;
 }

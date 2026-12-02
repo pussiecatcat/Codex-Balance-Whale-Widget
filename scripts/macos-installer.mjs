@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { backupMacInstall } from './macos-backup.mjs';
+import { backupMacInstall, saveMacReceipt } from './macos-backup.mjs';
+import { createMacRuntime } from './macos-runtime.mjs';
 
 export const LABEL = 'com.api-balance-whale.codex';
 export const DESKTOP_BUNDLE_ID = 'com.api-balance-whale.codex.desktop';
@@ -68,49 +69,45 @@ export function createMacInstaller({
     return result;
   }
 
-  function installDesktopIfNeeded() {
-    if (fs.existsSync(electronPath)) return;
-    out('Electron desktop runtime is missing; installing it first.\n');
-    run(nodePath, [path.join(root, 'scripts', 'install-desktop.mjs')]);
-    if (!fs.existsSync(electronPath)) throw new Error('Electron was installed but its macOS executable was not found.');
-  }
+  const runtime = createMacRuntime({ dataHome, root, nodePath, env, run });
 
-  function plistRead(key) {
-    const result = capture('/usr/libexec/PlistBuddy', ['-c', 'Print :' + key, infoPlist]);
+  function plistRead(key, bundle) {
+    const result = capture('/usr/libexec/PlistBuddy', ['-c', 'Print :' + key, path.join(bundle, 'Contents', 'Info.plist')]);
     return result.status === 0 ? String(result.stdout || '').trim() : null;
   }
 
-  function plistSet(key, value, type = 'string') {
+  function plistSet(bundle, key, value, type = 'string') {
+    const infoPlist = path.join(bundle, 'Contents', 'Info.plist');
     const set = capture('/usr/libexec/PlistBuddy', ['-c', 'Set :' + key + ' ' + value, infoPlist]);
     if (set.status === 0) return;
     const add = capture('/usr/libexec/PlistBuddy', ['-c', 'Add :' + key + ' ' + type + ' ' + value, infoPlist]);
     if (add.status !== 0) throw new Error((add.stderr || set.stderr || 'Unable to update Electron Info.plist').trim());
   }
 
-  function signingIdentifier() {
+  function signingIdentifier(bundle) {
     // codesign -d writes its report to stderr.
-    const result = capture('/usr/bin/codesign', ['-dv', electronApp]);
+    const result = capture('/usr/bin/codesign', ['-dv', bundle]);
     if (result.status !== 0) return null;
     const match = /^Identifier=(.+)$/m.exec(String(result.stderr || '') + '\n' + String(result.stdout || ''));
     return match ? match[1].trim() : null;
   }
 
-  function isElectronPrepared() {
-    return plistRead('CFBundleIdentifier') === DESKTOP_BUNDLE_ID
-      && plistRead('CFBundleName') === BUNDLE_NAME
-      && plistRead('CFBundleDisplayName') === BUNDLE_NAME
-      && plistRead('LSUIElement') === 'true'
-      && signingIdentifier() === DESKTOP_BUNDLE_ID;
+  function isElectronPrepared(bundle = electronApp) {
+    return plistRead('CFBundleIdentifier', bundle) === DESKTOP_BUNDLE_ID
+      && plistRead('CFBundleName', bundle) === BUNDLE_NAME
+      && plistRead('CFBundleDisplayName', bundle) === BUNDLE_NAME
+      && plistRead('LSUIElement', bundle) === 'true'
+      && signingIdentifier(bundle) === DESKTOP_BUNDLE_ID;
   }
 
-  function signElectron() {
+  function signElectron(bundle) {
     let failure = null;
     // File Provider (iCloud Desktop/Documents) can put the attributes back
     // right after they are cleared, so a second attempt is worth one retry
     // and no more.
     for (let attempt = 0; attempt < 2; attempt++) {
-      capture('/usr/bin/xattr', ['-cr', electronApp]);
-      const result = capture('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', electronApp]);
+      capture('/usr/bin/xattr', ['-cr', bundle]);
+      const result = capture('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', bundle]);
       if (result.error) throw result.error;
       if (result.status === 0) return;
       failure = String(result.stderr || result.stdout || '').trim();
@@ -124,22 +121,22 @@ export function createMacInstaller({
         + 'codesign: ' + failure,
       );
     }
-    throw new Error('codesign failed for ' + electronApp + (failure ? ': ' + failure : ''));
+    throw new Error('codesign failed for ' + bundle + (failure ? ': ' + failure : ''));
   }
 
   // Returns true when the bundle was changed. A bundle that is already in the
   // target state is left alone: re-signing it is the step that fails under
   // iCloud, and an unchanged bundle has nothing to re-sign.
-  function prepareElectronBundle() {
-    if (isElectronPrepared()) {
+  function prepareElectronBundle(bundle = electronApp) {
+    if (isElectronPrepared(bundle)) {
       out('Electron bundle is already prepared; skipping re-sign.\n');
       return false;
     }
-    plistSet('CFBundleIdentifier', DESKTOP_BUNDLE_ID);
-    plistSet('CFBundleName', BUNDLE_NAME);
-    plistSet('CFBundleDisplayName', BUNDLE_NAME);
-    plistSet('LSUIElement', 'true', 'bool');
-    signElectron();
+    plistSet(bundle, 'CFBundleIdentifier', DESKTOP_BUNDLE_ID);
+    plistSet(bundle, 'CFBundleName', BUNDLE_NAME);
+    plistSet(bundle, 'CFBundleDisplayName', BUNDLE_NAME);
+    plistSet(bundle, 'LSUIElement', 'true', 'bool');
+    signElectron(bundle);
     return true;
   }
 
@@ -196,11 +193,11 @@ export function createMacInstaller({
 
   function prepare() {
     try {
-      installDesktopIfNeeded();
-      prepareElectronBundle();
+      runtime.prepare({ isPrepared: isElectronPrepared, prepareBundle: prepareElectronBundle });
       return buildProbe();
     } catch (error) {
       discardStagedProbe();
+      runtime.discard();
       throw new Error('安装准备阶段失败，正在运行的挂件没有被停止。\n' + error.message, { cause: error });
     }
   }
@@ -314,15 +311,20 @@ export function createMacInstaller({
 
   async function install() {
     const staged = prepare();
-    const receipt = backupMacInstall({ dataDir: dataHome, pluginRoot: root, plistPath, installId });
+    let receipt;
+    try { receipt = backupMacInstall({ dataDir: dataHome, pluginRoot: root, plistPath, installId }); }
+    catch (error) { runtime.discard(); discardStagedProbe(); throw error; }
     out('Rollback receipt: ' + path.join(receipt.backupDir, 'receipt.json') + '\n');
     // Stop the managed old service before replacing its probe or operational files.
     try {
       await stopService(domain + '/' + (receipt.previous?.label || LABEL));
     } catch (error) {
       discardStagedProbe();
+      runtime.discard();
       throw error;
     }
+    try { runtime.commit(receipt, () => saveMacReceipt(dataHome, receipt)); }
+    catch (error) { runtime.discard(); discardStagedProbe(); throw error; }
     commitProbe(staged);
     clearSavedState();
     writeLaunchAgent();

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createMacInstaller, DESKTOP_BUNDLE_ID, LABEL } from '../scripts/macos-installer.mjs';
+import { rollbackMacInstall } from '../scripts/macos-rollback.mjs';
 
 const UID = 501;
 const SERVICE = 'gui/' + UID + '/' + LABEL;
@@ -14,32 +15,58 @@ const PREPARED_PLIST = {
   LSUIElement: 'true',
 };
 const DETRITUS = 'Electron.app: resource fork, Finder information, or similar detritus not allowed';
+const VERSION = '44.9.1';
+const runtimeLock = { lockfileVersion: 3, packages: { '': { dependencies: { electron: VERSION } }, 'node_modules/electron': { version: VERSION, integrity: 'synthetic-lock-identity' } } };
+function writeRuntime(directory, version = VERSION, lock = runtimeLock, executable = 'electron') {
+  const electron = path.join(directory, 'node_modules', 'electron');
+  fs.mkdirSync(path.join(electron, 'dist', 'Electron.app', 'Contents', 'MacOS'), { recursive: true });
+  fs.writeFileSync(path.join(directory, 'package-lock.json'), JSON.stringify(lock));
+  fs.writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ version }));
+  fs.writeFileSync(path.join(electron, 'dist', 'version'), version);
+  fs.writeFileSync(path.join(electron, 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron'), executable);
+}
 
 // A stand-in for spawnSync that models just enough of PlistBuddy, codesign,
 // xcrun and launchctl for the installer, and records every call in order.
-function fakeMac({ dataHome, plist = { CFBundleIdentifier: 'com.github.Electron' }, signedId = 'com.github.Electron', loaded = false, codesignError = null, swiftcFails = false, swiftcFailures = 0, installId }) {
+function fakeMac({ dataHome, plist = { CFBundleIdentifier: 'com.github.Electron' }, signedId = 'com.github.Electron', loaded = false, codesignError = null, swiftcFails = false, swiftcFailures = 0, installId, downloadFails = false, bootoutFails = false }) {
   const state = { plist: { ...plist }, signedId, loaded, swiftcFailures, calls: [], probeAtBootout: null };
+  const bundles = new Map([[path.join(dataHome, 'desktop-runtime/node_modules/electron/dist/Electron.app'), state]]);
+  const bundle = app => {
+    if (!bundles.has(app)) bundles.set(app, { plist: { ...state.plist }, signedId: state.signedId });
+    return bundles.get(app);
+  };
   const probePath = path.join(dataHome, 'native', 'whale-window-probe');
   const ok = (extra = {}) => ({ status: 0, stdout: '', stderr: '', ...extra });
   const fail = stderr => ({ status: 1, stdout: '', stderr });
-  state.spawn = (command, args) => {
+  state.spawn = (command, args, options = {}) => {
     state.calls.push([path.basename(command), ...args]);
+    if (args[0]?.endsWith('install-desktop.mjs')) {
+      const installHome = options.env?.WHALE_HOME || dataHome;
+      const existing = path.join(dataHome, 'desktop-runtime/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
+      state.runtimeDuringDownload = fs.existsSync(existing) ? fs.readFileSync(existing, 'utf8') : null;
+      if (downloadFails) return fail('injected download failure');
+      writeRuntime(path.join(installHome, 'desktop-runtime'), VERSION, runtimeLock, 'new electron');
+      bundles.set(path.join(installHome, 'desktop-runtime/node_modules/electron/dist/Electron.app'), { plist: { CFBundleIdentifier: 'com.github.Electron' }, signedId: 'com.github.Electron' });
+      return ok();
+    }
     if (command === '/usr/libexec/PlistBuddy') {
+      const target = bundle(path.dirname(path.dirname(args[2])));
       const [verb, key, ...rest] = args[1].split(' ');
       const name = key.slice(1);
-      if (verb === 'Print') return name in state.plist ? ok({ stdout: state.plist[name] + '\n' }) : fail('Does Not Exist');
+      if (verb === 'Print') return name in target.plist ? ok({ stdout: target.plist[name] + '\n' }) : fail('Does Not Exist');
       if (verb === 'Set') {
-        if (!(name in state.plist)) return fail('Does Not Exist');
-        state.plist[name] = rest.join(' ');
+        if (!(name in target.plist)) return fail('Does Not Exist');
+        target.plist[name] = rest.join(' ');
         return ok();
       }
-      if (verb === 'Add') { state.plist[name] = rest.slice(1).join(' '); return ok(); }
+      if (verb === 'Add') { target.plist[name] = rest.slice(1).join(' '); return ok(); }
     }
     if (command === '/usr/bin/codesign') {
-      if (args[0] === '-dv') return ok({ stderr: 'Executable=/x/Electron\nIdentifier=' + state.signedId + '\nFormat=app bundle\n' });
+      const target = bundle(args.at(-1));
+      if (args[0] === '-dv') return ok({ stderr: 'Executable=/x/Electron\nIdentifier=' + target.signedId + '\nFormat=app bundle\n' });
       if (args.includes('--deep')) {
         if (codesignError) return fail(codesignError);
-        state.signedId = state.plist.CFBundleIdentifier;
+        target.signedId = target.plist.CFBundleIdentifier;
       }
       return ok();
     }
@@ -52,7 +79,9 @@ function fakeMac({ dataHome, plist = { CFBundleIdentifier: 'com.github.Electron'
     if (command === '/bin/launchctl') {
       if (args[0] === 'print') return state.loaded ? ok() : fail('Could not find service');
       if (args[0] === 'bootout') {
+        if (bootoutFails) return fail('injected stop failure');
         state.probeAtBootout = fs.readFileSync(probePath, 'utf8');
+        state.runtimeAtBootout = fs.readFileSync(path.join(dataHome, 'desktop-runtime/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'), 'utf8');
         state.loaded = false;
       }
       if (args[0] === 'bootstrap') state.loaded = true;
@@ -80,12 +109,19 @@ function setup(options = {}) {
   });
   // An existing install: Electron is on disk and a probe is being run by the
   // old supervisor.
-  fs.mkdirSync(path.dirname(installer.paths.electronPath), { recursive: true });
-  fs.writeFileSync(installer.paths.electronPath, 'electron');
+  const root = path.join(base, 'plugin');
+  fs.mkdirSync(path.join(root, 'desktop', 'electron-runtime'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'desktop', 'macos'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'desktop', 'macos', 'supervisor.mjs'), '// synthetic prior source');
+  fs.writeFileSync(path.join(root, 'desktop', 'electron-runtime', 'package.json'), JSON.stringify({ dependencies: { electron: VERSION } }));
+  fs.writeFileSync(path.join(root, 'desktop', 'electron-runtime', 'package-lock.json'), JSON.stringify(runtimeLock));
+  writeRuntime(path.join(dataHome, 'desktop-runtime'), options.installedVersion || VERSION);
   fs.mkdirSync(path.dirname(installer.paths.probePath), { recursive: true });
   fs.writeFileSync(installer.paths.probePath, 'old probe');
-  fs.writeFileSync(path.join(dataHome, 'follow-config.json'), JSON.stringify({ platform: 'darwin', label: LABEL, mode: 'follow-codex' }));
-  return { dataHome, installer, mac };
+  fs.mkdirSync(path.dirname(installer.paths.plistPath), { recursive: true });
+  fs.writeFileSync(installer.paths.plistPath, 'old launch agent');
+  fs.writeFileSync(path.join(dataHome, 'follow-config.json'), JSON.stringify({ platform: 'darwin', label: LABEL, mode: 'follow-codex', pluginRoot: root, probePath: installer.paths.probePath, launchAgentPath: installer.paths.plistPath }));
+  return { dataHome, installer, mac, root };
 }
 
 const launchctlVerbs = mac => mac.calls.filter(call => call[0] === 'launchctl').map(call => call[1]);
@@ -208,4 +244,103 @@ test('a fresh cache that fails to compile is not retried', () => {
   const { installer, mac } = setup({ ...prepared, swiftcFailures: 1 });
   assert.throws(() => installer.prepare(), /正在运行的挂件没有被停止/);
   assert.equal(mac.calls.filter(call => call[0] === 'xcrun').length, 1);
+});
+
+test('an outdated runtime is prepared beside the live installation and only switched after bootout', async () => {
+  const { dataHome, installer, mac } = setup({ ...prepared, loaded: true, installedVersion: '44.3.0' });
+  fs.writeFileSync(path.join(dataHome, 'ledger.json'), 'latest accounting');
+  await installer.install();
+  assert.equal(fs.readFileSync(installer.paths.electronPath, 'utf8'), 'new electron');
+  assert.equal(mac.runtimeDuringDownload, 'electron', 'downloading cannot remove the running Electron');
+  assert.equal(mac.runtimeAtBootout, 'electron', 'the old runtime stays in place until its supervisor stops');
+  assert.equal(fs.readFileSync(path.join(dataHome, 'ledger.json'), 'utf8'), 'latest accounting');
+  const receipt = JSON.parse(fs.readFileSync(path.join(dataHome, 'macos-rollback-receipt.json')));
+  assert.equal(fs.readFileSync(path.join(receipt.backupDir, 'desktop-runtime/node_modules/electron/dist/version'), 'utf8'), '44.3.0');
+});
+
+test('the matching lock and runtime version are reused without installing or touching the executable', () => {
+  const { installer, mac } = setup(prepared);
+  const before = fs.statSync(installer.paths.electronPath).mtimeMs;
+  installer.prepare();
+  assert.equal(fs.statSync(installer.paths.electronPath).mtimeMs, before);
+  assert.equal(mac.calls.some(call => call.some(arg => String(arg).endsWith('install-desktop.mjs'))), false);
+});
+
+for (const mismatch of ['lock', 'package', 'dist-version']) {
+  test(`runtime ${mismatch} mismatch requires a replacement even when the executable exists`, async () => {
+    const { dataHome, installer } = setup(prepared);
+    const runtime = path.join(dataHome, 'desktop-runtime');
+    const file = mismatch === 'lock' ? 'package-lock.json' : mismatch === 'package' ? 'node_modules/electron/package.json' : 'node_modules/electron/dist/version';
+    fs.writeFileSync(path.join(runtime, file), mismatch === 'dist-version' ? '44.3.0' : mismatch === 'package' ? '{"version":"44.3.0"}' : '{"lockfileVersion":3}');
+    await installer.install();
+    assert.equal(fs.readFileSync(installer.paths.electronPath, 'utf8'), 'new electron');
+  });
+}
+
+for (const failure of ['download', 'sign', 'compile']) {
+  test(`failed replacement ${failure} preserves the old runtime, configuration and running service`, async () => {
+    const { dataHome, installer, mac } = setup({ ...prepared, loaded: true, installedVersion: '44.3.0', downloadFails: failure === 'download', codesignError: failure === 'sign' ? DETRITUS : null, swiftcFails: failure === 'compile' });
+    const config = fs.readFileSync(path.join(dataHome, 'follow-config.json'), 'utf8');
+    await assert.rejects(installer.install(), /正在运行的挂件没有被停止/);
+    assert.equal(fs.readFileSync(installer.paths.electronPath, 'utf8'), 'electron');
+    assert.equal(fs.readFileSync(path.join(dataHome, 'desktop-runtime/node_modules/electron/dist/version'), 'utf8'), '44.3.0');
+    assert.equal(fs.readFileSync(path.join(dataHome, 'follow-config.json'), 'utf8'), config);
+    assert.equal(mac.loaded, true);
+    assert.deepEqual(launchctlVerbs(mac), []);
+    assert.equal(fs.readdirSync(dataHome).some(name => name.startsWith('desktop-runtime-stage-')), false);
+  });
+}
+
+test('failure to stop the old service prevents switching a prepared replacement runtime', async () => {
+  const { dataHome, installer } = setup({ ...prepared, loaded: true, installedVersion: '44.3.0', bootoutFails: true });
+  await assert.rejects(installer.install(), /injected stop failure/);
+  assert.equal(fs.readFileSync(installer.paths.electronPath, 'utf8'), 'electron');
+  assert.equal(fs.readFileSync(path.join(dataHome, 'desktop-runtime/node_modules/electron/dist/version'), 'utf8'), '44.3.0');
+  assert.equal(fs.readdirSync(dataHome).some(name => name.startsWith('desktop-runtime-stage-')), false);
+});
+
+test('rollback restores the prior runtime before starting old code and retains newer ledger data', async () => {
+  const { dataHome, installer, mac } = setup({ ...prepared, loaded: true, installedVersion: '44.3.0' });
+  await installer.install();
+  fs.writeFileSync(path.join(dataHome, 'ledger.json'), 'newer accounting after update');
+  let runtimeAtRestart;
+  await rollbackMacInstall({ dataHome, uid: UID, sleep: async () => {}, out() {}, spawn: (command, args, options) => {
+    if (args[0] === 'kickstart') runtimeAtRestart = fs.readFileSync(installer.paths.electronPath, 'utf8');
+    return mac.spawn(command, args, options);
+  } });
+  assert.equal(fs.readFileSync(installer.paths.electronPath, 'utf8'), 'electron');
+  assert.equal(runtimeAtRestart, 'electron');
+  assert.equal(fs.readFileSync(path.join(dataHome, 'ledger.json'), 'utf8'), 'newer accounting after update');
+});
+
+test('a legacy receipt without runtime fields still restores operational configuration', async () => {
+  const { dataHome, installer, mac } = setup(prepared);
+  await installer.install();
+  await rollbackMacInstall({ dataHome, uid: UID, spawn: mac.spawn, sleep: async () => {}, out() {} });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataHome, 'follow-config.json'))).installId, undefined);
+  assert.equal(fs.readFileSync(installer.paths.electronPath, 'utf8'), 'electron');
+});
+
+test('a malformed shipped lock cannot stop a usable installation or trigger a download', async () => {
+  const { installer, mac, root } = setup({ ...prepared, loaded: true });
+  fs.writeFileSync(path.join(root, 'desktop/electron-runtime/package-lock.json'), '{"lockfileVersion":3}');
+  await assert.rejects(installer.install(), /manifest and lock do not agree/);
+  assert.equal(mac.loaded, true);
+  assert.deepEqual(launchctlVerbs(mac), []);
+  assert.equal(mac.calls.some(call => call.some(arg => String(arg).endsWith('install-desktop.mjs'))), false);
+});
+
+test('re-signing a current version only modifies its prepared copy until the service stops', async () => {
+  const { installer, mac } = setup({ loaded: true });
+  await installer.install();
+  assert.equal(mac.plist.CFBundleIdentifier, 'com.github.Electron', 'the live bundle was never edited in preparation');
+  const signing = mac.calls.find(call => call[0] === 'codesign' && call.includes('--deep'));
+  assert.notEqual(signing.at(-1), installer.paths.electronApp);
+});
+
+test('the official v-prefixed dist version is accepted without replacing a matching runtime', () => {
+  const { dataHome, installer, mac } = setup(prepared);
+  fs.writeFileSync(path.join(dataHome, 'desktop-runtime/node_modules/electron/dist/version'), 'v' + VERSION);
+  installer.prepare();
+  assert.equal(mac.calls.some(call => call.some(arg => String(arg).endsWith('install-desktop.mjs'))), false);
 });
