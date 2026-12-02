@@ -3,8 +3,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { UiStateStore } = require('./ui-state-store.cjs');
 // The host shares the service layer's atomic write instead of keeping a second
-// one. Electron is installed at a pinned version (install-desktop.mjs asks for
-// 44.3.0), whose Node can require an ES module by path.
+// one. The runtime pin lives in electron-runtime/package.json; its embedded Node
+// can require an ES module by path.
 const { writeFileAtomicSync } = require('../lib/atomic-write.mjs');
 const { shutdownCompanion } = require('./lifecycle.cjs');
 const { externalWebUrl } = require('./external-links.cjs');
