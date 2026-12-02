@@ -83,6 +83,85 @@ test('a corrupt merged file recovers from the backup and does not rotate it away
   assert.equal(backup.codexApi.refreshSeconds ?? 60, 60);
 });
 
+for (const [name, broken] of [
+  ['empty object', {}],
+  ['missing version', { codexApi: {}, diyModels: [] }],
+  ['unsupported version', { version: 1, codexApi: {}, diyModels: [] }],
+  ['non-numeric version', { version: '2', codexApi: {}, diyModels: [] }],
+  ['missing API settings', { version: 2, diyModels: [] }],
+  ['null API settings', { version: 2, codexApi: null, diyModels: [] }],
+  ['array API settings', { version: 2, codexApi: [], diyModels: [] }],
+  ['missing models', { version: 2, codexApi: {} }],
+  ['non-array models', { version: 2, codexApi: {}, diyModels: {} }],
+]) {
+  test('a merged ' + name + ' recovers both domains without replacing the good backup', t => {
+    const dir = fixture(t), file = path.join(dir, 'providers.json');
+    const good = { version: 2, codexApi: { currency: 'CNY', refreshSeconds: 90 }, diyModels: [{ id: 'kept' }] };
+    const backup = JSON.stringify(good);
+    fs.writeFileSync(file, JSON.stringify(broken));
+    fs.writeFileSync(file + '.bak', backup);
+
+    const store = new ProviderStore({ dataDir: dir });
+    assert.deepEqual(store.read(), good);
+    assert.match(store.recoveryWarning, /备份恢复/);
+    store.writeCodex({ currency: 'CNY', refreshSeconds: 120 });
+
+    const restarted = new ProviderStore({ dataDir: dir });
+    assert.equal(restarted.read().codexApi.refreshSeconds, 120);
+    assert.deepEqual(restarted.read().diyModels, [{ id: 'kept' }]);
+    assert.equal(fs.readFileSync(file + '.bak', 'utf8'), backup);
+  });
+
+  test('restoreBackup skips a merged ' + name + ' in favor of a complete legacy backup', t => {
+    const dir = fixture(t), file = path.join(dir, 'providers.json');
+    const legacy = { version: 2, codexApi: { refreshSeconds: 90 }, diyModels: [{ id: 'legacy-kept' }] };
+    fs.writeFileSync(file, '{broken');
+    fs.writeFileSync(file + '.bak', JSON.stringify(broken));
+    fs.writeFileSync(path.join(dir, 'providers.legacy-backup.json'), JSON.stringify(legacy));
+
+    const store = new ProviderStore({ dataDir: dir });
+    assert.equal(store.restoreBackup(), true);
+    assert.deepEqual(new ProviderStore({ dataDir: dir }).read(), legacy);
+    assert.equal(fs.readFileSync(file + '.bak', 'utf8'), JSON.stringify(broken));
+  });
+}
+
+test('restoreBackup leaves a good live document untouched when every backup has an invalid schema', t => {
+  const dir = fixture(t), file = path.join(dir, 'providers.json');
+  const good = JSON.stringify({ version: 2, codexApi: { refreshSeconds: 90 }, diyModels: [{ id: 'kept' }] });
+  fs.writeFileSync(file, good);
+  fs.writeFileSync(file + '.bak', JSON.stringify({ version: 2, codexApi: {} }));
+  fs.writeFileSync(path.join(dir, 'providers.legacy-backup.json'), JSON.stringify({ version: 2, diyModels: [] }));
+
+  assert.equal(new ProviderStore({ dataDir: dir }).restoreBackup(), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), good);
+});
+
+for (const [name, main, backup] of [
+  ['invalid main schema and invalid backup schema', '{}', '{"version":2,"codexApi":{}}'],
+  ['invalid main JSON and invalid backup schema', '{broken', '{"version":2,"diyModels":[]}'],
+  ['invalid main schema and invalid backup JSON', '{}', '{broken'],
+]) {
+  test(name + ' reject saves without changing either file', t => {
+    const dir = fixture(t), file = path.join(dir, 'providers.json');
+    fs.writeFileSync(file, main);
+    fs.writeFileSync(file + '.bak', backup);
+    const store = new ProviderStore({ dataDir: dir });
+
+    assert.throws(() => store.read(), /损坏|不可读/);
+    assert.throws(() => store.writeCodex({ refreshSeconds: 120 }), /损坏|不可读/);
+    assert.equal(store.recoveryWarning, '', 'an invalid backup is never reported as recovered');
+    assert.equal(fs.readFileSync(file, 'utf8'), main);
+    assert.equal(fs.readFileSync(file + '.bak', 'utf8'), backup);
+  });
+}
+
+test('empty merged domains remain valid without a backup', t => {
+  const dir = fixture(t);
+  fs.writeFileSync(path.join(dir, 'providers.json'), '{"version":2,"codexApi":{},"diyModels":[]}');
+  assert.deepEqual(new ProviderStore({ dataDir: dir }).read(), { version: 2, codexApi: {}, diyModels: [] });
+});
+
 test('identity fallback survives a corrupt merged file and its backup', t => {
   const dir = fixture(t);
   fs.writeFileSync(path.join(dir, 'providers.json'), '{broken');

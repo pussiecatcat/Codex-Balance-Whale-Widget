@@ -25,6 +25,11 @@ function emptyData() {
   return { version: 2, codexApi: {}, diyModels: [] };
 }
 
+function isMergedData(value) {
+  return isRecord(value) && value.version === 2 &&
+    isRecord(value.codexApi) && Array.isArray(value.diyModels);
+}
+
 export class ProviderStore {
   constructor({ dataDir } = {}) {
     this.dataDir = dataDir;
@@ -54,11 +59,19 @@ export class ProviderStore {
   }
 
   readMerged() {
-    const raw = readJson(this.file, null, {
+    let recovered = false;
+    let raw = readJson(this.file, null, {
       backup: true,
-      onRecover: () => this.markRecovered('服务商配置损坏，已从上一份备份恢复。'),
+      onRecover: () => { recovered = true; },
     });
-    if (!isRecord(raw)) throw domainError('服务商配置损坏，请从备份恢复');
+    // JSON syntax is not the document contract. Treat missing or mistyped
+    // domains like a parse failure, and validate a backup before accepting it.
+    if (!isMergedData(raw)) {
+      raw = readJson(this.file + '.bak', null);
+      recovered = true;
+    }
+    if (!isMergedData(raw)) throw domainError('服务商配置损坏，请从备份恢复');
+    if (recovered) this.markRecovered('服务商配置损坏，已从上一份备份恢复。');
     return this.normalize(raw);
   }
 
@@ -135,9 +148,8 @@ export class ProviderStore {
     for (const candidate of candidates) {
       let raw;
       try { raw = readJson(candidate, null); } catch { continue; }
-      if (!isRecord(raw)) continue;
+      if (!isMergedData(raw)) continue;
       const data = this.normalize(raw);
-      if (!isRecord(raw.codexApi) && !Array.isArray(raw.diyModels)) continue;
       writeJson(this.file, { version: 2, codexApi: data.codexApi, diyModels: data.diyModels }, { flush: true, backup: false });
       this.cache = null;
       this.recoveredFromBackup = false;
