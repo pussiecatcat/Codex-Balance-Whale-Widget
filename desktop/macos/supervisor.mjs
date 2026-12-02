@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { bridgeRequest, pipeName, socketResponds } from '../../runtime/bridge.mjs';
+import { createSupervisorLog } from './bounded-log.mjs';
 
 const scriptRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 function argument(name, fallback) {
@@ -32,11 +33,7 @@ const writeJson = (file, value) => {
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2));
   fs.renameSync(temporary, file);
 };
-const log = message => {
-  const line = new Date().toISOString() + ' ' + message + '\n';
-  try { fs.appendFileSync(logFile, line); } catch {}
-  process.stderr.write(line);
-};
+const log = createSupervisorLog({ file: logFile });
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const processAlive = pid => {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -84,13 +81,13 @@ function standalone() { return readJson(configFile, {}).mode === 'standalone'; }
 
 const config = readJson(configFile, {});
 if (config.platform !== 'darwin' || !['follow-codex', 'standalone'].includes(config.mode) || config.enabled !== true) {
-  process.stderr.write('macOS follow configuration is missing, disabled or invalid. Run scripts/install-macos.mjs first.\n');
+  log('macOS follow configuration is missing, disabled or invalid. Run scripts/install-macos.mjs first.');
   process.exit(1);
 }
 const electronPath = path.resolve(config.electronPath || '');
 const probePath = path.resolve(config.probePath || '');
 if (!fs.existsSync(electronPath) || !fs.existsSync(probePath)) {
-  process.stderr.write('Desktop runtime or window probe is missing. Run scripts/install-macos.mjs first.\n');
+  log('Desktop runtime or window probe is missing. Run scripts/install-macos.mjs first.');
   process.exit(1);
 }
 
