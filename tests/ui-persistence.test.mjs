@@ -25,14 +25,18 @@ function fixture(t) {
 // Break caught: acknowledging a memory-only patch after its atomic write failed.
 test('a failed UI patch stays unacknowledged until a retry reaches disk', async t => {
   const { file, store } = fixture(t);
-  fs.unlinkSync(file); fs.mkdirSync(file);
+  const rename = fs.promises.rename; let blocked = true;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (to === file && blocked) throw Object.assign(new Error('synthetic full disk'), { code: 'ENOSPC' });
+    return rename(from, to);
+  });
   let acknowledged = false;
   const saving = Promise.resolve(store.applyPatch({ changes: { 'dshw-role': 'new' }, base: { 'dshw-role': 'old' } }))
     .then(result => { acknowledged = result.ok; return result; });
   await setImmediate();
   assert.equal(acknowledged, false, 'memory acceptance is not a successful save');
   await store.writes.catch(() => {});
-  fs.rmdirSync(file); fs.writeFileSync(file, JSON.stringify({ 'dshw-role': 'old' }));
+  blocked = false;
   t.mock.timers.tick(1000);
   const saved = await saving;
   assert.equal(saved.ok, true);
@@ -75,7 +79,11 @@ test('persistent UI write failures back off and close settles pending saves', as
 // Break caught: recovery replaying an old encoded snapshot over a later edit.
 test('recovery persists the latest merged UI edits before acknowledging them', async t => {
   const { file, store } = fixture(t);
-  fs.unlinkSync(file); fs.mkdirSync(file);
+  const rename = fs.promises.rename; let blocked = true;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (to === file && blocked) throw Object.assign(new Error('synthetic full disk'), { code: 'ENOSPC' });
+    return rename(from, to);
+  });
   let acknowledged = false;
   const first = Promise.resolve(store.applyPatch({ changes: { 'dshw-role': 'first' }, base: { 'dshw-role': 'old' } }))
     .then(result => { acknowledged = result.ok; return result; });
@@ -83,7 +91,7 @@ test('recovery persists the latest merged UI edits before acknowledging them', a
   assert.equal(acknowledged, false);
   await store.writes.catch(() => {});
   store.setKeys({ 'dshw-role': 'latest', 'dshw-pos': 'moved' });
-  fs.rmdirSync(file); fs.writeFileSync(file, JSON.stringify({ 'dshw-role': 'old' }));
+  blocked = false;
   t.mock.timers.tick(1000);
   const result = await first;
   assert.deepEqual(result.values, { 'dshw-role': 'latest', 'dshw-pos': 'moved' });
