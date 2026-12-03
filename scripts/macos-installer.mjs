@@ -309,7 +309,10 @@ export function createMacInstaller({
       if (state?.installId === installId && isAlive(Number(state?.pid)) && Number.isFinite(heartbeatAt) && Date.now() - heartbeatAt < 5000 && state.platform === 'darwin') return;
       await sleep(200);
     }
-    throw new Error('LaunchAgent was installed, but the supervisor did not report ready. See macos-launchagent-error.log.');
+    // The supervisor writes its own failures, startup validation included, to
+    // the bounded macos-supervisor.log; launchd's error file only gets what
+    // happens before that log exists (interpreter or import errors).
+    throw new Error('LaunchAgent was installed, but the supervisor did not report ready. See macos-supervisor.log in the data directory (or macos-launchagent-error.log if that is empty).');
   }
 
   async function install() {
