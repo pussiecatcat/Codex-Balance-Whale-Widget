@@ -292,7 +292,7 @@ else {
         if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
         window.webContents.send('whale-runtime-event', event);
       },
-      statusInfo: () => ({ followCodex: mode.state.desktopMode !== 'standalone', desktopMode: mode.state.desktopMode, ready: renderer.ready, recoveryAttempts: renderer.attempts, manuallyHidden, platform: process.platform, followMode: mode.state.lastHost?.followMode || null, hostPid: mode.state.lastHost?.hostPid || null, visible: !!window?.isVisible(), modePending: mode.state.modePending, windowShape, windowShapeError, windowBounds: window?.getBounds(), visibility: visibilityController.snapshot(), nativeFollowing: !!mode.state.lastHost?.nativeFollowing, mouseRouting: { forwardedMouseMoves: !usesWindowShape, cursorPollMs: usesWindowShape ? 16 : 50 }, diagnostics: { shortcutRegistered: diagnosticShortcutRegistered, toggleShortcutRegistered, lastReport: diagnostics.lastReport(), native: mode.state.lastHost?.visualDiagnostics || null }, startup, rendering: gpuStatus }), ...testOptions });
+      statusInfo: () => ({ followCodex: mode.state.desktopMode !== 'standalone', desktopMode: mode.state.desktopMode, ready: renderer.ready, recoveryAttempts: renderer.attempts, manuallyHidden, platform: process.platform, followMode: mode.state.lastHost?.followMode || null, hostPid: mode.state.lastHost?.hostPid || null, visible: !!window?.isVisible(), modePending: mode.state.modePending, uiPersistence: uiStore.status(), windowShape, windowShapeError, windowBounds: window?.getBounds(), visibility: visibilityController.snapshot(), nativeFollowing: !!mode.state.lastHost?.nativeFollowing, mouseRouting: { forwardedMouseMoves: !usesWindowShape, cursorPollMs: usesWindowShape ? 16 : 50 }, diagnostics: { shortcutRegistered: diagnosticShortcutRegistered, toggleShortcutRegistered, lastReport: diagnostics.lastReport(), native: mode.state.lastHost?.visualDiagnostics || null }, startup, rendering: gpuStatus }), ...testOptions });
     markStartup('dispatcherReady');
     // 小龙娘设置的唯一写入者。size/usage 经 SoundSettingsService 的同一事务落盘
     // （journal + 失败恢复），ui 走 UiStateStore 的按键合并，displayMode 走现有路由；
@@ -410,7 +410,7 @@ else {
       readRenderer: () => window && !window.isDestroyed() && !window.webContents.isDestroyed() && !window.webContents.isCrashed?.()
         ? window.webContents.executeJavaScript("window.__whaleShutdown?.pendingStorage() || null") : null,
       saveRenderer: patch => uiStore.applyPatch(patch),
-      flushState: () => uiStore.flush(),
+      flushState: () => uiStore.close(),
       closeBridge: () => bridge?.close(),
       closeDispatcher: () => dispatcher?.close(),
     }).then(result => {

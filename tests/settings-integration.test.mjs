@@ -78,10 +78,12 @@ test('settings IPC awaits reads and converts asynchronous save failures into exp
 });
 
 test('an in-flight widget patch cannot undo newer settings and unrelated edits survive', async t => {
-  const state = Object.create(UiStateStore.prototype);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-settings-ui-persist-'));
   const initial = { 'dshw-bubble-shape': 'ellipse', 'dshw-pos': 'old' };
-  Object.assign(state, { value: { ...initial }, encoded: JSON.stringify(initial), dirty: false, timer: null });
-  t.after(() => clearTimeout(state.timer));
+  const file = path.join(directory, 'ui-state.json');
+  fs.writeFileSync(file, JSON.stringify(initial));
+  const state = new UiStateStore(file);
+  t.after(async () => { await state.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   const local = { ...initial };
   Object.defineProperties(local, {
     getItem: { value: key => Object.hasOwn(local, key) ? local[key] : null },
