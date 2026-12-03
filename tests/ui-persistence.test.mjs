@@ -89,3 +89,33 @@ test('recovery persists the latest merged UI edits before acknowledging them', a
   assert.deepEqual(result.values, { 'dshw-role': 'latest', 'dshw-pos': 'moved' });
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), result.values);
 });
+
+// Break caught: an older queued success cancelling the only retry for newer edits.
+test('an older queued success keeps recovery scheduled for the newest UI patch', async t => {
+  const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+  const firstEntered = deferred(), firstRelease = deferred(), secondEntered = deferred(), secondRelease = deferred();
+  t.after(() => { firstRelease.resolve(); secondRelease.resolve(); });
+  const { file, store } = fixture(t);
+  const rename = fs.promises.rename;
+  let attempts = 0;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (to === file && ++attempts === 1) {
+      firstEntered.resolve(); await firstRelease.promise;
+      throw Object.assign(new Error('synthetic full disk'), { code: 'ENOSPC' });
+    }
+    if (to === file && attempts === 2) { secondEntered.resolve(); await secondRelease.promise; }
+    return rename(from, to);
+  });
+  store.setKeys({ 'dshw-role': 'settings', 'dshw-pos': 'old' });
+  const settingsSave = store.flush().catch(() => {});
+  await firstEntered.promise;
+  const widgetSave = store.applyPatch({ changes: { 'dshw-pos': 'moved' }, base: { 'dshw-pos': 'old' } });
+  firstRelease.resolve(); await settingsSave; await secondEntered.promise;
+  const latestSave = store.applyPatch({ changes: { 'dshw-pos': 'latest' }, base: { 'dshw-pos': 'moved' } });
+  secondRelease.resolve(); await widgetSave; await store.writes;
+  assert.notEqual(store.timer, null, 'a persisted older revision must not strand newer dirty state');
+  t.mock.timers.tick(150);
+  const saved = await latestSave;
+  assert.deepEqual(saved.values, { 'dshw-role': 'settings', 'dshw-pos': 'latest' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), saved.values);
+});

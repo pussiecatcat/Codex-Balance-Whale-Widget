@@ -78,6 +78,7 @@ class UiStateStore {
         this.writeError = null;
         this.retryDelay = 1000;
         if (this.retrying) { clearTimeout(this.timer); this.timer = null; this.retrying = false; }
+        if (this.dirty && !this.timer) this.schedule();
         const ready = this.pendingSaves.filter(save => save.revision <= revision);
         this.pendingSaves = this.pendingSaves.filter(save => save.revision > revision);
         for (const save of ready) save.resolve({ ok: true, values: { ...this.persisted }, conflicts: save.conflicts });
