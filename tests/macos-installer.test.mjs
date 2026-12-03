@@ -344,3 +344,48 @@ test('the official v-prefixed dist version is accepted without replacing a match
   installer.prepare();
   assert.equal(mac.calls.some(call => call.some(arg => String(arg).endsWith('install-desktop.mjs'))), false);
 });
+
+function olderBackup(dataHome) {
+  const dir = path.join(dataHome, 'backups', 'macos-older-install');
+  writeRuntime(path.join(dir, 'desktop-runtime'), '44.1.0');
+  writeRuntime(path.join(dir, 'runtime-before-rollback-x'), '44.2.0');
+  fs.writeFileSync(path.join(dir, 'receipt.json'), '{"version":1}');
+  fs.writeFileSync(path.join(dir, 'LaunchAgent.plist'), 'older launch agent');
+  return dir;
+}
+
+test('switching to a new runtime keeps only the runtime copy the current receipt can restore', async () => {
+  const { dataHome, installer } = setup({ ...prepared, loaded: true, installedVersion: '44.3.0' });
+  const older = olderBackup(dataHome);
+  await installer.install();
+  assert.equal(fs.existsSync(path.join(older, 'desktop-runtime')), false);
+  assert.equal(fs.existsSync(path.join(older, 'runtime-before-rollback-x')), false);
+  assert.equal(fs.readFileSync(path.join(older, 'LaunchAgent.plist'), 'utf8'), 'older launch agent', 'older operational backups stay');
+  const receipt = JSON.parse(fs.readFileSync(path.join(dataHome, 'macos-rollback-receipt.json')));
+  assert.equal(fs.readFileSync(path.join(receipt.backupDir, 'desktop-runtime/node_modules/electron/dist/version'), 'utf8'), '44.3.0');
+});
+
+test('an install that keeps the current runtime leaves earlier runtime backups alone', async () => {
+  const { dataHome, installer } = setup({ ...prepared, loaded: true });
+  const older = olderBackup(dataHome);
+  await installer.install();
+  assert.equal(fs.existsSync(path.join(older, 'desktop-runtime')), true);
+});
+
+test('a stage abandoned by an interrupted install is removed before preparing again', () => {
+  const { dataHome, installer } = setup(prepared);
+  const abandoned = path.join(dataHome, 'desktop-runtime-stage-abandoned');
+  writeRuntime(path.join(abandoned, 'desktop-runtime'), '44.11.6');
+  installer.prepare();
+  assert.equal(fs.existsSync(abandoned), false);
+  assert.equal(fs.readFileSync(installer.paths.electronPath, 'utf8'), 'electron');
+});
+
+test('rollback does not keep the newer runtime it replaced as another backup', async () => {
+  const { dataHome, installer, mac } = setup({ ...prepared, loaded: true, installedVersion: '44.3.0' });
+  await installer.install();
+  await rollbackMacInstall({ dataHome, uid: UID, spawn: mac.spawn, sleep: async () => {}, out() {} });
+  const receipt = JSON.parse(fs.readFileSync(path.join(dataHome, 'macos-rollback-receipt.json')));
+  assert.deepEqual(fs.readdirSync(receipt.backupDir).filter(name => name.includes('runtime')), []);
+  assert.equal(fs.readFileSync(path.join(dataHome, 'desktop-runtime/node_modules/electron/dist/version'), 'utf8'), '44.3.0');
+});

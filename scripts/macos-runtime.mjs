@@ -27,6 +27,42 @@ function matches(directory, expected) {
   } catch { return false; /* Missing or malformed runtime identity requires a replacement. */ }
 }
 
+// Cleanup is an optimisation: a directory that cannot be removed now is only
+// disk space, never a reason to fail an install or a rollback that succeeded.
+function removeQuietly(target) {
+  try { fs.rmSync(target, { recursive: true, force: true }); }
+  catch (error) { process.stderr.write('Could not remove ' + target + ': ' + error.message + '\n'); }
+}
+
+// A preparation killed mid-way (power loss, Ctrl-C) leaves a full Electron
+// copy behind. Only an installer creates these directories and installs do not
+// run concurrently, so any stage found before a new preparation is abandoned.
+function removeStaleStages(dataHome) {
+  let names = [];
+  try { names = fs.readdirSync(dataHome); } catch { return; /* nothing readable to clean */ }
+  for (const name of names) {
+    if (name.startsWith('desktop-runtime-stage-')) removeQuietly(path.join(dataHome, name));
+  }
+}
+
+// An Electron runtime is a few hundred MB. Keep only the copy that the current
+// receipt can restore; older receipts still restore their configuration, and
+// restoreMacRuntime already leaves the runtime alone when its copy is gone.
+function pruneRuntimeBackups(dataHome, keepDir) {
+  const backups = path.join(dataHome, 'backups');
+  let entries = [];
+  try { entries = fs.readdirSync(backups); } catch { return; /* no backups yet */ }
+  for (const entry of entries) {
+    const dir = path.join(backups, entry);
+    if (!entry.startsWith('macos-') || path.resolve(dir) === path.resolve(keepDir)) continue;
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { continue; /* not a directory, or vanished meanwhile */ }
+    for (const name of names) {
+      if (name === 'desktop-runtime' || name.startsWith('runtime-before-rollback-')) removeQuietly(path.join(dir, name));
+    }
+  }
+}
+
 export function createMacRuntime({ dataHome, root, nodePath, env, run }) {
   const live = path.join(dataHome, 'desktop-runtime');
   let stageHome = null;
@@ -35,6 +71,7 @@ export function createMacRuntime({ dataHome, root, nodePath, env, run }) {
     stageHome = null;
   }
   function prepare({ isPrepared, prepareBundle }) {
+    removeStaleStages(dataHome);
     const expected = expectedRuntime(root);
     const reusable = matches(live, expected);
     if (reusable && isPrepared(macElectronApp(live))) return;
@@ -66,6 +103,7 @@ export function createMacRuntime({ dataHome, root, nodePath, env, run }) {
       throw error;
     }
     discard();
+    pruneRuntimeBackups(dataHome, receipt.backupDir);
   }
   return { prepare, commit, discard };
 }
@@ -82,4 +120,7 @@ export function restoreMacRuntime(receipt, dataHome) {
     if (hadCurrent && !fs.existsSync(live)) fs.renameSync(retired, live);
     throw error;
   }
+  // The retired runtime is the one the next install would download again; it
+  // is not a rollback target, so it is not kept as another few hundred MB.
+  if (hadCurrent) removeQuietly(retired);
 }
