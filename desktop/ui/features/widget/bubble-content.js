@@ -6,7 +6,7 @@ import { fontUnits } from '../../shared/bubble-config/font-scale.js';
 // Snapshot content is selected once per bubble open, with prior random picks scoped here.
 export function createBubbleContent(deps) {
   const { getState, getLastTurnNotice, fmt, whaleMoneyTemplates,
-    usageFillText, bubbleCloneModule, getMode = () => '', getQuotaSource = () => '', apiModels = null, random = Math.random } = deps;
+    usageFillText, bubbleCloneModule, getMode = () => '', getQuotaSource = () => '', apiModels = null, random = () => Math.random() } = deps;
     // 字号档位 → 气泡单位；新旧两套映射由模块自己的 fontScale 决定（见 font-scale.js）。
     function bubbleModuleFontU(level, module) {
       return fontUnits(level, module);

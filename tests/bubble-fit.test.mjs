@@ -241,3 +241,31 @@ test('countdown and badge roles create one unbroken shared row', () => {
   assert.ok(nodes.some(node => node.classList.contains('dshwv-mod-countdown')));
   assert.equal(nodes.some(node => node.style.minWidth), false);
 });
+
+test('resize delivery schedules a single fit per connected bubble and ignores removed frames', async t => {
+  const frames = [];
+  let deliver, measurements = 0;
+  const originals = { ResizeObserver: globalThis.ResizeObserver, requestAnimationFrame: globalThis.requestAnimationFrame };
+  t.after(() => {
+    for (const [key, value] of Object.entries(originals)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  globalThis.ResizeObserver = class { constructor(listener) { deliver = listener; } };
+  globalThis.requestAnimationFrame = handler => frames.push(handler);
+  await import('../desktop/ui/services/rendering.js');
+  const frame = { isConnected: true, closest() { measurements++; return null; } };
+  const detached = { ...frame };
+  const resize = parentElement => ({ target: { parentElement } });
+  deliver([resize(frame), resize(detached)]);
+  deliver([resize(frame), resize(null)]);
+  assert.equal(measurements, 0);
+  assert.equal(frames.length, 1);
+  detached.isConnected = false;
+  frames.shift()();
+  assert.equal(measurements, 1);
+  deliver([resize(frame)]);
+  frames.shift()();
+  assert.equal(measurements, 2);
+});

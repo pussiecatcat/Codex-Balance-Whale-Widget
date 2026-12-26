@@ -32,7 +32,9 @@ readline.createInterface({ input: socket }).on('line', async line => {
 });
 app.whenReady().then(async () => {
   const area = screen.getPrimaryDisplay().workArea;
-  host = new BrowserWindow({ x: area.x + Math.max(20,area.width-540), y: area.y + Math.max(20,area.height-440), width: Math.min(500, area.width - 80), height: Math.min(400, area.height - 80), frame: false, show: false, skipTaskbar:true, title: 'Whale isolated visibility stress', backgroundColor: '#e7f0f5', webPreferences: { sandbox: true } });
+  // Keep real lower-right companions untouched when this fixture shares a desktop.
+  const upperLeft = process.env.WHALE_TEST_ORIGIN === 'top-left';
+  host = new BrowserWindow({ x: area.x + (upperLeft ? 40 : Math.max(20,area.width-540)), y: area.y + (upperLeft ? 40 : Math.max(20,area.height-440)), width: Math.min(500, area.width - 80), height: Math.min(400, area.height - 80), frame: false, show: false, skipTaskbar:true, title: 'Whale isolated visibility stress', backgroundColor: '#e7f0f5', webPreferences: { sandbox: true } });
   await host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<body style="margin:0;background:#e7f0f5"><p style="position:absolute;bottom:10px;left:15px;font:18px Segoe UI">小鲸鱼独立窗口压力测试 — 自动关闭</p></body>'));
   // Match the production owner: ordinary non-topmost window. Show/focus once
   // during setup; screen sampling never raises, re-shows or activates it.

@@ -91,10 +91,19 @@ export function fitFrameToBubble(frame) {
     return scale;
   }
 
-  // A ticking countdown or a late quota repaint can resize committed content.
-  // Transform never changes layout size, so re-fitting cannot feed itself.
+  // Quota updates and animations can resize several rows in one frame.
+  // Defer geometry writes until after ResizeObserver finishes delivery.
+  const queuedFits = new Set();
   const fitObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
-    for (const entry of entries) fitFrameToBubble(entry.target.parentElement);
+    const scheduled = queuedFits.size > 0;
+    for (const { target } of entries) {
+      if (target.parentElement) queuedFits.add(target.parentElement);
+    }
+    if (!scheduled && queuedFits.size) requestAnimationFrame(() => {
+      const frames = Array.from(queuedFits);
+      queuedFits.clear();
+      for (const frame of frames) if (frame.isConnected) fitFrameToBubble(frame);
+    });
   }) : null;
   const observedContent = new WeakSet();
   function observeContent(frame) {

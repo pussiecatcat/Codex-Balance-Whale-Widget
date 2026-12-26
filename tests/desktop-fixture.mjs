@@ -37,6 +37,11 @@ export async function makeFixture(dataDir) {
     return { ok: true, totalBalance: this.amount, currency: this.currency, providerName: '桌面交互测试', accountId: c.accountId, updatedAt: new Date().toISOString() };
   } };
   const service = new WhaleService({ config, provider });
+  if (process.env.WHALE_HOST_ONLY === '1' && !fs.existsSync(path.join(dataDir, 'ui-state.json'))) {
+    fs.writeFileSync(path.join(dataDir, 'ui-state.json'), JSON.stringify({
+      'dshw-pos': JSON.stringify({ v: 2, hAnchor: 'left', hDist: 180, vAnchor: 'top', vDist: 190 }),
+    }));
+  }
   const insightOptions = {};
   if (process.env.WHALE_BUBBLE_VISUAL === '1') {
     service.fixtureSubscription = { status: 'ready', windows: [], planType: 'plus' };
@@ -46,7 +51,7 @@ export async function makeFixture(dataDir) {
   return { service, ...insightOptions, monitor: false, autoRefresh: false, fxFetchImpl: async () => new Response(JSON.stringify({ amount: 1, base: 'USD', date: '2026-09-15', rates: { CNY: 6.7115 } }), { headers: { 'Content-Type': 'application/json' } }) };
 }
 
-export async function verifyDesktop({ app, window, screen, setHost, setTestCursor, dispatcher, dataDir, errors, renderInfo }) {
+export async function verifyDesktop({ app, window, screen, setHost, setTestCursor, dispatcher, dataDir, errors, renderInfo, settingsWindow }) {
   const output = path.resolve(process.env.WHALE_DESKTOP_VERIFY_DIR);
   fs.mkdirSync(output, { recursive: true });
   const checks = [], inputTrace = [], ev = code => window.webContents.executeJavaScript(code);
@@ -160,8 +165,9 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
     const menu = await ev("document.querySelector('.dshwv-menu').innerText");
     for (const label of [LABELS.role, LABELS.scale, LABELS.dataSource, LABELS.displayMode, LABELS.soundSettings, LABELS.bubble, LABELS.ledgerMenu, LABELS.advanced]) assert.ok(menu.includes(label), label);
     assert.doesNotMatch(menu, /峰谷|高峰|倒计时/); checks.push('clickable menu retains original management controls');
-    assert.equal(await ev("document.querySelector('[data-menu-id=\"sound\"] button').textContent"), LABELS.soundSettings);
-    assert.doesNotMatch(menu, /音效与手感|会员额度详情|本地创意工坊|跟随 Codex/);
+    assert.equal(await ev("document.querySelector('[data-menu-id=\"sound\"] button').textContent"), '音效/提示泡泡设置');
+    assert.doesNotMatch(menu, /音效与手感|会员额度详情|本地创意工坊/);
+    assert.equal(await ev("document.querySelector('#dshw-desktop-display option:checked').textContent"), '跟随 Codex');
     const soundSettings = await ev("(() => {const b=document.querySelector('[data-action=\"open-sound-settings\"]');const r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()");
     await clickAt(soundSettings); await wait("document.querySelector('.whale-sound-mask')?.checkVisibility({opacityProperty:true})", 'merged sound settings');
     const soundPanel = await ev("document.querySelector('.whale-sound-card').textContent");
@@ -175,9 +181,15 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
     await clickSelector('.whale-sound-card .dshwv-bubbtn-no');
     checks.push('DSH-style press, turn, question and approval sound sections are complete; redundant entries are removed');
     await ev("window.dispatchEvent(new CustomEvent('whale-open-editor',{detail:{editor:'api'}}))");
-    await wait("document.querySelector('#settings-dialog').open", 'API dialog');
-    assert.equal(await ev("document.querySelectorAll('[name*=peak],[name*=Peak]').length"), 0); checks.push('settings open inside widget with schedule controls removed');
-    await clickSelector('#cancel-settings');
+    const limit = Date.now() + 8000;
+    while ((!settingsWindow() || settingsWindow().webContents.isLoading()) && Date.now() < limit) await delay(75);
+    const settings = settingsWindow();
+    assert.ok(settings && !settings.isDestroyed(), 'API settings window opens');
+    await settings.webContents.executeJavaScript('__whaleSettingsTest.go("api")');
+    assert.equal(await settings.webContents.executeJavaScript("document.querySelectorAll('[name*=peak],[name*=Peak]').length"), 0);
+    checks.push('API settings open in the dedicated window with schedule controls removed');
+    settings.close();
+    window.focus();
     point = await hitPoint(); move(point.x, point.y); await delay(150);
     if (!(await ev("document.querySelector('.dshwv-menu').checkVisibility({opacityProperty:true})"))) await clickSelector('.dshwv-menu-btn');
     const buttonByText = async (text, scope = 'document') => clickAt(await ev(`(() => {const scope=${scope};const b=[...scope.querySelectorAll('button, .dshwv-bubchip')].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&e.checkVisibility({opacityProperty:true}));if(!b)throw new Error('missing visible control: '+${JSON.stringify(text)});const r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`));
@@ -197,15 +209,28 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
     await buttonByText('首次点击 · 编辑内容');
     const currentMask = "[...document.querySelectorAll('.dshwv-bubmask')].filter(e=>e.checkVisibility({opacityProperty:true})).at(-1)";
     const editor = await ev(`(${currentMask}).innerText`);
-    assert.match(editor, /可选模块/); assert.match(editor, /峰谷时段/);
+    assert.match(editor, /可选模块/);
+    assert.match(editor, /余额数值/); assert.doesNotMatch(editor, /峰谷时段/);
     const dismissFixtureConfirm = async () => {
       const visibleConfirm = "[...document.querySelectorAll('.dshwv-confirmmask')].filter(e=>e.checkVisibility({opacityProperty:true})).at(-1)";
       if (await ev(`!!(${visibleConfirm})`)) await buttonByText('确定', visibleConfirm);
     };
     await buttonByText('取消', currentMask); await dismissFixtureConfirm();
-    checks.push('bubble module editor retains the restored original peak-period module');
     await buttonByText('保存', bubbleEditorMask); await dismissFixtureConfirm();
     await wait(`!(${bubbleEditorMask})`, 'bubble editor saves and closes');
+    await ev("__whaleAccount.setMode('subscription')");
+    await wait("__whaleAccount.mode === 'subscription'", 'subscription editor mode');
+    await ev("window.dispatchEvent(new CustomEvent('whale-open-editor',{detail:{editor:'bubble'}}))");
+    await wait(`!!(${bubbleEditorMask})`, 'subscription editor opened');
+    await buttonByText('首次点击 · Codex 额度剩余');
+    const subscriptionEditor = await ev(`(${currentMask}).innerText`);
+    assert.match(subscriptionEditor, /峰谷时段/);
+    assert.doesNotMatch(subscriptionEditor, /余额数值/);
+    await buttonByText('取消', currentMask); await dismissFixtureConfirm();
+    await buttonByText('取消', bubbleEditorMask); await dismissFixtureConfirm();
+    await ev("__whaleAccount.setMode('api')");
+    await wait("__whaleAccount.mode === 'api'", 'return to API mode');
+    checks.push('API and subscription editors keep balance and peak-period modules in their respective palettes');
     await ev(`window.__whaleRenderTest.close(); window.__whaleRenderTest.queue([
       {kind:'custom',modules:[{type:'text',text:'队列第一项'}]},
       {kind:'custom',modules:[{type:'text',text:'队列第二项'}]}
@@ -271,13 +296,22 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
     fs.writeFileSync(path.join(output, 'desktop-follow.png'), (await window.webContents.capturePage()).toPNG());
     const rendering = await verifyRendering({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, renderInfo });
     checks.push(...rendering.checks);
+    // The failed-decode scenario deliberately emits exactly one console
+    // error. Verify its origin and reject every additional error.
+    assert.equal(errors.length, 1, JSON.stringify(errors));
+    assert.match(errors[0], /^\[render\] frame failed Error: fixture decode failure @ whale:\/\/widget\/services\/rendering\.js:\d+$/);
+    const expectedConsole = [...errors];
+    if (process.env.WHALE_RENDER_ONLY === '1') {
+      fs.writeFileSync(path.join(output, 'desktop-follow.json'), JSON.stringify({ ok: true, checks, expectedConsole, rendering: renderInfo() }, null, 2));
+      await setHost({ hostAlive: false }); return;
+    }
     checks.push(...(await verifyCurrency({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output })).checks);
     checks.push(...(await verifyAuditUI({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir })).checks);
     window.setIgnoreMouseEvents = nativeIgnore;
     nativeIgnore(!renderInfo().inputEnabled, {forward:true});
     checks.push(...(await verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir, setHost, setTestCursor, host, renderInfo })).checks);
-    assert.equal((errors || []).length, 0, JSON.stringify(errors));
-    fs.writeFileSync(path.join(output, 'desktop-follow.json'), JSON.stringify({ ok: true, checks, errors, dataDir, rendering: renderInfo(), screenshot: path.join(output, 'desktop-follow.png') }, null, 2));
+    assert.deepEqual(errors, expectedConsole);
+    fs.writeFileSync(path.join(output, 'desktop-follow.json'), JSON.stringify({ ok: true, checks, expectedConsole, dataDir, rendering: renderInfo(), screenshot: path.join(output, 'desktop-follow.png') }, null, 2));
     await setHost({ hostAlive: false });
   } catch (error) {
     try { fs.writeFileSync(path.join(output, 'desktop-failure.png'), (await window.webContents.capturePage()).toPNG()); } catch {}

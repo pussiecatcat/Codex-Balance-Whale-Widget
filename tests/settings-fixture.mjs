@@ -82,6 +82,62 @@ async function verifyReminderSaves({ ev, widgetEv, wait, check, service }) {
     '撤销旧草稿后显示独立编辑器保存的最新值');
 }
 
+// Exercise the replacement settings window with configured values rather than
+// passing a masking assertion just because all private fields were empty.
+async function checkPrivateSettingsAndCurrency({ ev, widgetEv, wait, check, dispatcher, dataDir }) {
+  const config = dispatcher.whale.config;
+  if (path.resolve(config.codexHome) !== path.join(path.resolve(dataDir), 'fixture-codex') ||
+      path.resolve(config.dataDir) !== path.resolve(dataDir)) throw new Error('Expected isolated settings fixture');
+  const original = config.load();
+  const secret = {
+    baseUrl: 'https://private-settings-fixture.invalid/v1', keyEnv: 'PRIVATE_SETTINGS_FIXTURE_KEY',
+    dashboardUrl: 'https://private-settings-fixture.invalid/billing',
+    models: { ...original.models, PRIVATE_SETTINGS_FIXTURE_MODEL: { input: 1, cachedInput: 0.1, output: 3 } },
+  };
+  const row = id => `[...document.querySelectorAll('.set-row')].find(r=>r.querySelector('.set-id')?.textContent===${JSON.stringify(id)})`;
+  const change = async (id, selector, value) => {
+    await ev(`(() => {const input=${row(id)}.querySelector('${selector}'); input.value=${JSON.stringify(value)}; input.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    await ev('__whaleSettingsTest.save()');
+    check(await ev('!__whaleSettingsTest.anyDirty()'), id + ' 修改后保存成功 ' + value);
+  };
+  try {
+    config.save(secret);
+    await ev('__whaleSettingsTest.go("api")');
+    const text = await ev(`document.body.innerText + JSON.stringify([...document.querySelectorAll('input')].map(i=>[i.value,i.placeholder,i.title]))`);
+    const reply = (await dispatcher.dispatch('/api/config')).body;
+    check(JSON.parse(reply).configured?.baseUrl === true && !/private[-_]settings[-_]fixture/i.test(reply),
+      '已配置接口的公开读取仅提供配置标记');
+    check(!/private[-_]settings[-_]fixture/i.test(text) && await ev(`['api.baseUrl','api.keyEnv','api.dashboardUrl'].every(id =>
+      [...document.querySelectorAll('.set-row')].find(r=>r.querySelector('.set-id')?.textContent===id)?.querySelector('input')?.value==='')`),
+      '独立设置窗口不会回显已配置的私密值');
+    await change('api.refreshSeconds', 'input[type=number]', '97');
+    const next = config.load();
+    check(next.refreshSeconds === 97 && Object.keys(secret).every(key => JSON.stringify(next[key]) === JSON.stringify(secret[key])),
+      '只保存刷新间隔时保留原地址、密钥环境变量、面板和模型价格');
+  } finally { config.store.writeCodex(original); config.invalidate(); }
+
+  await ev('__whaleSettingsTest.go("appearance")');
+  const display = async currency => {
+    await change('ui.displayCurrency', 'select', currency);
+    await wait(async () => await widgetEv(`WhaleMoney.state().displayCurrency===${JSON.stringify(currency)}`), '挂件切换到 ' + currency);
+    await wait(() => JSON.parse(fs.readFileSync(path.join(dataDir, 'ui-state.json'), 'utf8'))['dshw-display-currency'] === currency, '显示币种写入磁盘');
+  };
+  await display('USD');
+  await widgetEv('__whaleRenderTest.refresh(true)');
+  await widgetEv("__whaleRenderTest.scene([{type:'balance',tpl:'余额 {balance_api}'}],0)");
+  await wait(async () => await widgetEv('!__whaleRenderTest.status().switching && __whaleRenderTest.status().shown'), '余额窗口已显示');
+  const front = `document.querySelector('.dshwv-frame[data-buffer="' + __whaleRenderTest.status().front + '"]')`;
+  await widgetEv(`window.__currencyFrame=${front};window.__currencyNodes=[...__currencyFrame.childNodes]; true`);
+  const text = () => widgetEv(front + '.textContent');
+  check(/\$\s*12\.35/.test(await text()), '余额按美元显示为 12.35');
+  await display('CNY');
+  check(/¥\s*82\.86/.test(await text()), '独立设置页切换人民币后按固定汇率显示 82.86');
+  await display('USD');
+  check(/\$\s*12\.35/.test(await text()) && await widgetEv(`__currencyFrame===${front} && __currencyNodes.length>0 && __currencyNodes.every((node,i)=>node===__currencyFrame.childNodes[i])`),
+    '来回切换币种不替换气泡内容节点，美元金额不变');
+  await widgetEv('__whaleRenderTest.close()');
+}
+
 export async function verifySettingsWindow({ window, settingsWindow, openSettingsWindow, dispatcher, dataDir, errors, output }) {
   const checks = [];
   const notes = [];
@@ -460,6 +516,8 @@ export async function verifySettingsWindow({ window, settingsWindow, openSetting
   }
 
   await verifyReminderSaves({ ev, widgetEv, wait, check, service: dispatcher.soundSettings });
+
+  await checkPrivateSettingsAndCurrency({ ev, widgetEv, wait, check, dispatcher, dataDir });
 
   // ── 关闭设置窗口不退出挂件 ──────────────────────────────────────────
   const widgetAlive = !window.isDestroyed();

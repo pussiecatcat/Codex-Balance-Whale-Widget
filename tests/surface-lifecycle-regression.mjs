@@ -61,7 +61,9 @@ export async function verifySurfaceLifecycle({ app, window, screen, setHost, set
     const scale = await ev('devicePixelRatio');
     const bubble = await ev("document.querySelector('.dshwv-pop').getBoundingClientRect().toJSON()");
     const points = [[bubble.left + 2,bubble.top + 2],[bubble.right - 2,bubble.top + 2],[bubble.left + 2,bubble.bottom - 2],[bubble.right - 2,bubble.bottom - 2],[(bubble.left+bubble.right)/2,(bubble.top+bubble.bottom)/2]].map(p => p.map(v => Math.round(v * scale)));
-    const visual = () => ev("(()=>{const p=document.querySelector('.dshwv-pop'); return {open:p.classList.contains('dshwv-pop-open'), painted:[...p.querySelectorAll('.dshwv-bshape,.dshwv-b1,.dshwv-b2')].some(e=>Number(getComputedStyle(e).opacity)>.01), animations:p.getAnimations({subtree:true}).filter(a=>a.playState==='running'||a.playState==='pending').length, shape:__whaleShapeTest.status()};})()");
+    // The money text has an infinite rainbow even after its parent fades out.
+    // Keep checking every finite transition and the actual painted shape.
+    const visual = () => ev("(()=>{const p=document.querySelector('.dshwv-pop'); return {open:p.classList.contains('dshwv-pop-open'), painted:[...p.querySelectorAll('.dshwv-bshape,.dshwv-b1,.dshwv-b2')].some(e=>Number(getComputedStyle(e).opacity)>.01), animations:p.getAnimations({subtree:true}).filter(a=>(a.playState==='running'||a.playState==='pending')&&!(a.animationName==='dshwvRainbow'&&a.effect?.getTiming().iterations===Infinity)).length, shape:__whaleShapeTest.status()};})()");
     const show = async () => { await ev("__whaleRenderTest.showCost(.003,{completionKind:'success',amount:.003,currency:'USD',costState:'observed',tokens:40,label:'Fixture usage:'})"); await wait("__whaleRenderTest.status().shown&&!__whaleRenderTest.status().switching", 'bubble opens'); await delay(650); };
     const capture = async (name, request = {}) => {
       const result = await probe({ ...request, capture: name + '.png' });

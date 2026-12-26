@@ -51,8 +51,11 @@ export async function verifyRendering({ window, ev, wait, clickAt, hitPoint, mov
       const first = await text(); await holdNodes();
       dispatcher.whale.provider.amount = 9.8765;
       dispatcher.whale.provider.delay = 150;
-      await ev(`${api}.refresh(true)`); await delay(50);
-      assert.equal(await ev(`${api}.status().status`), 'loading');
+      // executeJavaScript awaits a returned promise. Observe the transition
+      // synchronously, then verify the same nodes after completion.
+      const started = await ev(`(() => { void ${api}.refresh(true); return ${api}.status(); })()`);
+      assert.equal(started.busy, true);
+      assert.equal(started.status, 'loading');
       assert.equal(await nodesUnchanged(), true, 'loading preserves nodes');
       await wait(`!${api}.status().busy`, 'first background update');
       assert.equal(await text(), first); assert.equal(await nodesUnchanged(), true);
@@ -73,8 +76,7 @@ export async function verifyRendering({ window, ev, wait, clickAt, hitPoint, mov
       assert.equal(await ev('window.__randomCalls'), calls);
       checks.push('random bubble retains its nodes and sentence through balance, usage and error callbacks');
       dispatcher.whale.provider.fail = false;
-      // Send the actual mouse down/up. With character advancement disabled,
-      // pressing the character restarts the queue at the first bubble.
+      // Petting preserves the drawn line. Advancing is reserved for a bubble click.
       const whalePoint = await hitPoint();
       const petEpoch = await ev(`${api}.status().epoch`);
       const frames = await watch(() => clickAt(whalePoint));
@@ -83,21 +85,26 @@ export async function verifyRendering({ window, ev, wait, clickAt, hitPoint, mov
       for (const frame of frames) {
         assert.ok(frame.layers.reduce((sum, layer) => sum + layer.opacity, 0) >= 0.98, 'no empty content buffer frame');
       }
-      assert.ok(frames.some(frame => frame.switching), 'restarting the queue uses the normal bubble transition');
-      assert.match(await text(), /8\.77/); assert.doesNotMatch(await text(), /随机/);
-      assert.ok(await ev(`${api}.status().epoch`) > petEpoch);
+      assert.ok(frames.every(frame => !frame.switching && frame.shown), 'petting never replaces the live scene');
+      assert.equal(await text(), second); assert.equal(await nodesUnchanged(), true);
+      assert.equal(await ev(`${api}.status().epoch`), petEpoch);
       assert.equal(await ev('window.__randomCalls'), calls);
       details.petFrames = frames;
-      checks.push('an actual whale press returns to the first bubble when character advancement is disabled');
-      await clickBubble();
-      assert.match(await text(), /随机 A/); assert.equal(await ev('window.__randomCalls'), calls + 1);
+      checks.push('an actual whale press preserves the active sentence across all sampled frames');
       await clickBubble();
       await wait(`!${api}.status().shown`, 'last bubble pops only when the bubble is clicked');
       await ev('window.__randomValue = 0.99');
       await clickAt(await hitPoint()); await stable();
       assert.doesNotMatch(await text(), /随机/); assert.match(await text(), /8\.77/);
       await clickBubble();
-      assert.match(await text(), /随机 B/); assert.equal(await ev('window.__randomCalls'), calls + 2);
+      assert.match(await text(), /随机 B/); assert.equal(await ev('window.__randomCalls'), calls + 1);
+      await clickBubble();
+      await wait(`!${api}.status().shown`, 'second queue pops');
+      await ev('window.__randomValue = 0');
+      await clickAt(await hitPoint()); await stable();
+      assert.doesNotMatch(await text(), /随机/); assert.match(await text(), /8\.77/);
+      await clickBubble();
+      assert.match(await text(), /随机 A/); assert.equal(await ev('window.__randomCalls'), calls + 2);
       await ev('Math.random = window.__savedRandom; true');
       checks.push('bubble clicks advance and pop the queue; reopening starts from the first bubble and rerolls on each entry');
 
@@ -126,7 +133,8 @@ export async function verifyRendering({ window, ev, wait, clickAt, hitPoint, mov
       checks.push('failed decoding retains the complete previous frame');
       await ev(`${api}.scene([{type:'text',text:'过期内容'}],0); ${api}.scene([{type:'text',text:'最后一次切换'}],0);`);
       await stable(); assert.equal(await text(), '最后一次切换');
-      await ev(`${api}.scene([{type:'text',text:'自动关闭'}],60)`); await delay(450);
+      move(5, 5); await delay(140); // Hover pauses the countdown.
+      await ev(`${api}.scene([{type:'text',text:'自动关闭'}],60)`); await wait(`!${api}.status().shown`, 'TTL starts after commit and pointer leave');
       assert.equal(await ev(`${api}.status().shown`), false); assert.equal(await ev(`${api}.status().switching`), false);
       checks.push('rapid replacement and automatic close invalidate earlier scene generations');
       await ev(`${api}.scene([{type:'image',imgId:'bimg_petpet'}],0)`); await stable(); await delay(450);
@@ -161,7 +169,9 @@ export async function verifyRendering({ window, ev, wait, clickAt, hitPoint, mov
     }
 
     await close(); move(5, 5); await delay(160);
-    await ev(`${api}.scale(1.5); ${api}.place(120,80,false)`); await delay(350);
+    await ev(`${api}.scale(1.5)`); await delay(450); // Let the anchor recalculate orientation.
+    await ev(`${api}.place(120,80,false)`); await delay(350);
+    assert.equal(await ev(`new DOMMatrix(getComputedStyle(document.querySelector('.dshwv-root')).transform).a`), 1, 'known initial orientation');
     const decodeCount = await ev(`${api}.status().hitCache.decodes`);
     const alphaStats = async name => {
       const rect = await ev(`(() => {const r=document.querySelector('.dshwv-img').getBoundingClientRect();return {x:Math.max(0,Math.floor(r.x)-12),y:Math.max(0,Math.floor(r.y)-12),width:Math.ceil(r.width)+24,height:Math.ceil(r.height)+24}})()`);
