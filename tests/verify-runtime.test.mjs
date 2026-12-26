@@ -99,7 +99,10 @@ test('Windows supervisor publishes an idle receipt before any renderer has exist
 }, async t => {
   // Run the shipped supervisor, installer check and stop event. Replace only
   // the native window detector so the test cannot attach to a user's host.
-  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-idle-'));
+  // Windows runners can give Node an 8.3 TEMP path (RUNNER~1). Match the
+  // expanded path that install-follow.ps1 records from $PSScriptRoot.
+  const tempRoot = fs.realpathSync.native(os.tmpdir());
+  const baseDir = fs.mkdtempSync(path.join(tempRoot, 'whale-idle-'));
   t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
   const plugin = path.join(baseDir, '临时插件'), dataDir = path.join(baseDir, 'data');
   fs.mkdirSync(dataDir);
