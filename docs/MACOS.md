@@ -29,6 +29,8 @@ node scripts/control.mjs status
 
 安装前的操作配置、LaunchAgent、窗口探针保存在数据目录的 backups/macos-* 中，回执为 macos-rollback-receipt.json。使用独立新版本目录安装时，原代码目录会保留；安装器还会备份不同路径的旧代码。
 
+安装包要求的 Electron 版本与已装的不同时，安装器先在旁边准备好新运行时，停止旧服务后再切换，旧运行时（约 300 MB）移入本次备份。为免磁盘持续增长，只保留最近一次切换留下的那一份：更早的备份仍可恢复配置，但不再含运行时。回滚换回的较新运行时也不另行保留，重新安装时会再次下载。被中断的安装留下的 `desktop-runtime-stage-*` 会在下次安装开始时清掉。
+
 双击 `launchers/回滚 Mac 更新.command` 或运行：
 
 ```sh
