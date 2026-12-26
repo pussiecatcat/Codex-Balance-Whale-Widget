@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { ConfigStore } from './config.mjs';
 import { BalanceProvider } from './providers.mjs';
 import { UsageLedger, usageDefaults } from './ledger.mjs';
@@ -16,6 +17,7 @@ export class WhaleService {
     this.mode = options.mode || (() => 'api');
     this.provider = options.provider || new BalanceProvider(options);
     this.ledger = new UsageLedger(this.config.dataDir);
+    this.correctionDrafts = new Map();
     this.clock = options.clock || Date.now;
     this.usageSettingsFile = path.join(this.config.dataDir, 'usage-settings.json');
     this.balanceQuery = new BalanceQuery({ config: this.config, provider: this.provider, ledger: this.ledger, clock: this.clock });
@@ -23,14 +25,6 @@ export class WhaleService {
       dataDir: this.config.dataDir, noticeDelayMs: options.noticeDelayMs, clock: this.clock });
     this.turnAccounting = new TurnAccounting({ config: this.config, ledger: this.ledger, balance: this.balanceQuery,
       notice: this.noticePublisher, dataDir: this.config.dataDir, mode: this.mode, pendingCostMs: options.pendingCostMs, clock: this.clock });
-    // Idempotent upgrade: old subscription turns lived under the API-key scope.
-    // Only token-only root rows are copied, so no API money moves with them.
-    if (this.mode() !== 'api') {
-      try {
-        const identity = this.config.identityContext?.();
-        if (identity) this.ledger.migrateLegacyTokenHistory(this.scope(identity, this.balanceQuery.currencyFor(identity)));
-      } catch { /* a broken legacy ledger must not stop the service */ }
-    }
   }
   get turns() { return this.turnAccounting.turns; }
   get journal() { return this.turnAccounting.journal; }
@@ -49,8 +43,8 @@ export class WhaleService {
   }
   scope(...args) { return this.balanceQuery.scope(...args); }
   usageContext() {
-    // Subscription views read the local identity ledger; API views keep the
-    // per-key account scope. This is also the scope used by token accounting.
+    // Read only this identity or this API key. Unattributed legacy history
+    // stays put unless the user confirms the offline import.
     if (this.mode() !== 'api') {
       try { return this.config.identityContext?.() || null; } catch { return null; }
     }
@@ -64,29 +58,50 @@ export class WhaleService {
   stoppedBalance(...args) { return this.balanceQuery.stoppedBalance(...args); }
   getBalance(...args) { return this.balanceQuery.getBalance(...args); }
   decorate(...args) { return this.balanceQuery.decorate(...args); }
-  usageRecords() {
+  usageScope(c) {
+    return this.scope(c, this.balanceQuery.currencyFor(c));
+  }
+  usageRecords({ forReconciliation = false } = {}) {
     const c = this.usageContext();
     if (!c) throw domainError('当前 API 配置不可用，无法定位记账');
-    const scope = this.activeScope?.startsWith(c.accountId + '-') ? this.activeScope : this.scope(c, c.setting.currency);
-    return { ...this.ledger.records(scope), currency: scope.slice(-3), settings: this.readUsageSettings() };
+    const scope = this.usageScope(c), currency = scope.slice(-3), now = this.clock();
+    const canReconcile = this.mode() === 'api' && !c.degraded;
+    if (!forReconciliation) return { ...this.ledger.records(scope, now), currency, canReconcile, settings: this.readUsageSettings() };
+    if (!canReconcile) throw domainError('请先切换到有效的 API 余额模式再校正');
+    // A revision only has meaning inside its original ledger. Keep the
+    // binding local and send the editor neither the account nor the history.
+    const snapshot = this.ledger.correctionSnapshot(scope, now);
+    const editId = randomUUID();
+    const drafts = this.correctionDrafts;
+    if (drafts.size >= 32) drafts.delete(drafts.keys().next().value);
+    drafts.set(editId, { scope, meter: this.balanceIdentity(c), date: snapshot.date,
+      revision: snapshot.revision, createdAt: now });
+    return { ok: true, ...snapshot, currency, editId };
   }
   acknowledgeUsageWarning() {
     const c = this.usageContext();
     if (!c) return { ok: true };
-    const scope = this.activeScope?.startsWith(c.accountId + '-') ? this.activeScope : this.scope(c, c.setting.currency);
+    const scope = this.usageScope(c);
     this.ledger.acknowledgeWarning(scope);
     return { ok: true };
   }
   reconcileUsage(input) {
-    const c = this.usageContext();
-    if (!c) throw domainError('当前 API 配置不可用，无法定位记账');
-    const scope = this.activeScope?.startsWith(c.accountId + '-') ? this.activeScope : this.scope(c, c.setting.currency);
-    return this.ledger.reconcile(scope, input);
+    const edit = this.correctionDrafts.get(input?.editId);
+    const c = this.usageContext(), now = this.clock();
+    if (!edit || !c || c.degraded || this.mode() !== 'api' || edit.scope !== this.usageScope(c) ||
+        edit.meter !== this.balanceIdentity(c) || input.revision !== edit.revision ||
+        input.date !== edit.date || dayKey(now) !== edit.date || now < edit.createdAt || now - edit.createdAt >= 30 * 60000) {
+      throw domainError('账本已切换或校正已过期，输入已保留。请核对账号后重新打开校正窗口。', 409, 'STALE_CORRECTION');
+    }
+    const result = this.ledger.reconcile(edit.scope, input, now);
+    this.correctionDrafts.delete(input.editId);
+    this.balanceQuery.invalidateAfterCorrection(c);
+    return result;
   }
   apiModelUsage(matches, now = this.clock(), since = null) {
     const c = this.usageContext();
     if (!c) throw domainError('当前 API 配置不可用，无法定位记账');
-    const scope = this.activeScope?.startsWith(c.accountId + '-') ? this.activeScope : this.scope(c, c.setting.currency);
+    const scope = this.usageScope(c);
     const byModel = {};
     const events = this.ledger.load(scope).events || [];
     const aggregateRoots = new Set(events.filter(event => !event.isSubagent && !event.ownByModel).map(event => event.rootTurnId).filter(Boolean));
@@ -189,6 +204,7 @@ export class WhaleService {
   publishNotice(...args) { return this.noticePublisher.publishNotice(...args); }
   subscribeNotices(...args) { return this.noticePublisher.subscribe(...args); }
   close(options) {
+    this.correctionDrafts.clear();
     this.balanceQuery.close();
     this.noticePublisher.close();
     return this.turnAccounting.close(options);

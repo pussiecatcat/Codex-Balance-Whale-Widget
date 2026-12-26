@@ -9,7 +9,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const output=path.resolve(process.argv[2]||path.join(root,'..','qa','mode-feedback'));
 fs.mkdirSync(output,{recursive:true});
 const data=fs.mkdtempSync(path.join(output,'data-')),codex=path.join(data,'codex');fs.mkdirSync(codex);
-const electron=path.join(process.env.USERPROFILE,'.codex','whale-widget','desktop-runtime','node_modules','electron','dist','electron.exe');
+const electron=path.join(process.env.WHALE_HOME||path.join(process.env.CODEX_HOME||path.join(process.env.USERPROFILE,'.codex'),'whale-widget'),'desktop-runtime','node_modules','electron','dist','electron.exe');
 fs.writeFileSync(path.join(codex,'config.toml'),'model_provider="fixture"\n[model_providers.fixture]\nbase_url="https://example.invalid/v1"\nenv_key="WHALE_FIXTURE_KEY"\n');
 fs.writeFileSync(path.join(data,'api-settings.json'),JSON.stringify({monitorSessions:false}));
 fs.writeFileSync(path.join(data,'follow-config.json'),JSON.stringify({enabled:true,mode:'follow-codex',pluginRoot:root,electronPath:electron}));
@@ -24,7 +24,7 @@ const status=()=>bridgeRequest('/api/status',{dataDir:data,timeoutMs:1000});
 async function wait(fn,limit=15000){const end=Date.now()+limit;while(Date.now()<end){try{const r=await fn();if(r)return r;}catch{}await delay(100);}throw Error('Timed out waiting for real supervisor mode acknowledgement '+errors);}
 const transitions=[];
 try{
- await wait(async()=>{const s=await status();return s.rendererReady&&s.visible&&s.windowShape?.some(r=>r.width>2&&r.height>2)&&s;});
+ await wait(async()=>{const s=await status();return s.rendererReady&&s.ready&&s.visible&&s.windowShape?.some(r=>r.width>2&&r.height>2)&&s;});
  for(let i=0;i<8;i++)for(const mode of ['standalone','follow-codex']){
   const start=Date.now();await bridgeRequest('/api/desktop-mode',{dataDir:data,method:'POST',body:{mode}});
   const s=await wait(async()=>{const s=await status();return s.desktopMode===mode&&!s.modePending&&s.visible&&!s.visibility?.pending&&s;},8000);

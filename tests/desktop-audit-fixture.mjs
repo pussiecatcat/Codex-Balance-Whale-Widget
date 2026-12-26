@@ -7,7 +7,58 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function verifyDesktop({ app, window, screen, setHost, setTestCursor, dataDir, openedLinks, errors, renderInfo }) {
+async function checkCorrectionForm({ ev, wait, whale, checks }) {
+  const mask = 'document.querySelector(\'[data-feature="usage-correction"]\')';
+  const open = async () => {
+    await ev(`document.querySelector('[data-action="reconcile-usage"]').click()`);
+    await wait(`!!${mask}`, 'current API correction form');
+    await ev(`[...${mask}.querySelectorAll('input')].forEach((el, i) => el.value = [100,0,0,85][i])`);
+  };
+  const save = () => ev(`${mask}.querySelector('.dshwv-bubbtn-ok').click()`);
+  const provider = whale.provider, previous = provider.amount;
+  try {
+    for (const value of [100, 90]) {
+      provider.amount = value;
+      await whale.getBalance({ force: true });
+    }
+    await open();
+    const original = whale.config.resolve, context = whale.config.resolve();
+    const other = { ...context, accountId: 'b'.repeat(24) };
+    const otherScope = whale.usageScope(other);
+    const untouched = whale.ledger.load(otherScope);
+    untouched.revision = whale.usageRecords().revision - 1;
+    whale.ledger.save(otherScope, untouched);
+    whale.config.resolve = () => other;
+    try {
+      assert.equal(whale.usageRecords().revision, untouched.revision);
+      await save();
+      await wait(`${mask}?.querySelector('.whale-sound-error')?.textContent.includes('输入已保留')`, 'account switch error');
+      assert.equal(await ev(`${mask}.querySelectorAll('input')[3].value`), '85');
+      assert.equal(whale.usageRecords().today.total, 0);
+      assert.equal(whale.usageRecords().revision, untouched.revision);
+    } finally { whale.config.resolve = original; }
+    await ev(`${mask}.querySelector('.dshwv-bubbtn-no').click()`);
+    checks.push('a real correction form keeps its input and cannot write to a second account at the same revision');
+    await open();
+    const unedited = whale.usageRecords().revision;
+    await ev(`${mask}.querySelector('input').value = '80000000.00000002'`);
+    await save();
+    await wait(`${mask}?.querySelector('.whale-sound-error')?.textContent.includes('精确保存')`, 'reject precision loss');
+    assert.equal(await ev(`${mask}.querySelector('input').value`), '80000000.00000002');
+    assert.equal(whale.usageRecords().revision, unedited);
+    checks.push('the correction form preserves the typed decimal on a precision error without changing the ledger');
+    await ev(`${mask}.querySelector('input').value = '100'`);
+    provider.amount = 84;
+    await save();
+    await wait(`!${mask}`, 'successful correction closes after acknowledgement');
+    assert.equal(whale.usageRecords().all.correctionLog[0].amount, 15);
+    assert.equal((await whale.getBalance({ force: true })).todayUsage, 16);
+    await wait(`!!document.querySelector('[data-action="open-usage-history"]')`, 'ledger redraw after correction');
+    checks.push('the actual API ledger editor saves 15 and the next poll at 84 yields 16');
+  } finally { provider.amount = previous; }
+}
+
+export async function verifyDesktop({ app, window, screen, setHost, setTestCursor, dataDir, openedLinks, errors, renderInfo, dispatcher }) {
   if (process.env.WHALE_SURFACE_AUDIT === '1') {
     const { verifySurfaceLifecycle } = await import('./surface-lifecycle-regression.mjs');
     return verifySurfaceLifecycle({ app, window, screen, setHost, setTestCursor, dataDir, renderInfo });
@@ -190,11 +241,13 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
     if (process.env.WHALE_QUOTA_AUDIT === '1') {
       await ev(`(async()=>{window.__originalQuotaFetch=window.fetch;window.fetch=window.__quotaMockFetch;
         __whaleRenderTest.close();await new Promise(r=>setTimeout(r,350));window.__quotaFetches=[];
-        __whaleRenderTest.open();await WhaleQuota.refresh(false);__whaleRenderTest.open();__whaleRenderTest.open();})()`);
-      assert.equal(await ev("__quotaFetches.filter(url=>url==='/api/quota?refresh=1').length"),1);
+        __whaleRenderTest.open();__whaleRenderTest.open();__whaleRenderTest.open();await WhaleQuota.refresh(false);})()`);
+      assert.deepEqual(await ev("__quotaFetches.filter(url=>url.startsWith('/api/quota?'))"), ['/api/quota?refresh=user']);
+      await ev('(async()=>{__whaleRenderTest.open();await WhaleQuota.refresh(false)})()');
+      assert.deepEqual(await ev("__quotaFetches.filter(url=>url.startsWith('/api/quota?'))"), ['/api/quota?refresh=user', '/api/quota?refresh=user']);
       await ev('window.fetch=window.__originalQuotaFetch;void 0');
       assert.deepEqual(await ev('window.__auditRejections'), []);
-      checks.push('actual renderer opens query once, repeated petting does not duplicate it');
+      checks.push('concurrent taps share one quota query and a later tap requests one fresh user refresh');
       fs.writeFileSync(path.join(output, 'desktop-audit.json'), JSON.stringify({ ok: true, scope: 'quota-only', checks }, null, 2));
       app.quit(); return;
     }
@@ -290,6 +343,7 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
     await ev("if(!document.querySelector('.dshwv-menu-open'))document.querySelector('.dshwv-menu-btn').click()");
     await ev("document.querySelector('[data-action=\"toggle-usage-records\"]').click()");
     await wait("document.querySelector('[data-action=\"open-usage-history\"]')",'usage overview loaded'); await delay(300);
+    await checkCorrectionForm({ ev, wait, whale: dispatcher.whale, checks });
     await ev("document.querySelector('[data-action=\"open-usage-history\"]').click()");
     await wait("document.querySelector('.dshwv-usage-wintitle')?.textContent==='API 消费记录'",'history modal loaded');
     await ev("document.querySelector('.dshwv-usage-close')?.click()"); await delay(300);

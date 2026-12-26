@@ -122,3 +122,57 @@ test('completion reminder updates both files in the existing sound transaction',
   assert.equal(on.size.turnCostOn, true);
   assert.equal(on.usage.taskEnd.on, true);
 });
+
+test('the five full-settings reminders persist independently and notify the underlying setting domains', async t => {
+  const { store, service } = fixture(t);
+  const notices = [];
+  store.onChange = change => notices.push(change);
+  const { reminder: base } = await store.read('reminder');
+  const expected = {};
+  for (const kind of ['turnCost', 'alert', 'budget', 'question', 'approval']) {
+    const lines = [{ type: 'text', text: 'saved-' + kind }];
+    expected[kind] = lines;
+    const value = { ...base[kind], lines };
+    if (kind === 'turnCost') Object.assign(value, { on: false, ttlSec: 8 });
+    if (kind === 'alert') Object.assign(value, { below: 0, autoClose: false, ttlSec: 0 });
+    if (kind === 'budget') Object.assign(value, { amount: 75, on: true, autoClose: true, ttlSec: 15 });
+    const result = await store.save({ domain: 'reminder', changes: { [kind]: value }, base });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.values[kind].lines, lines);
+  }
+  const { size, usage } = await service.load();
+  assert.equal(size.turnCostOn, false);
+  assert.equal(size.turnCostCloseMs, 8000);
+  assert.equal(size.scale, 2.4);
+  assert.equal(size.vol, 0.42);
+  assert.equal(usage.budget.amount, 75);
+  assert.equal(usage.alert.below, 0);
+  assert.equal(usage.alert.ttlSec, 0);
+  assert.equal(usage.events.question.soundOn, false);
+  assert.equal(usage.events.approval.bubbleOn, true);
+  for (const [kind, lines] of Object.entries(expected)) {
+    assert.deepEqual((usage[kind] || usage.events[kind]).lines, lines);
+  }
+  assert.equal(notices.filter(n => n.domain === 'usage').length, 5);
+  assert.deepEqual(notices.find(n => n.domain === 'size').keys.sort(), ['turnCostCloseMs', 'turnCostOn']);
+});
+
+test('a stale or failed reminder save leaves content, settings and notifications intact', async t => {
+  const { store, service } = fixture(t);
+  const { reminder: base } = await store.read('reminder');
+  const changes = { turnCost: { ...base.turnCost, lines: [{ type: 'text', text: 'changed' }], ttlSec: 13 } };
+  await store.save({ domain: 'usage', changes: { budget: { ...base.budget, amount: 24 } } });
+  const stale = await store.save({ domain: 'reminder', base, changes: { budget: base.budget } });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.conflicts[0].key, 'budget');
+  const before = await service.load();
+  const notices = [];
+  store.onChange = change => notices.push(change);
+  service.failpoint = stage => { if (stage === 'after-size') throw new Error('disk full'); };
+  await assert.rejects(store.save({ domain: 'reminder', changes, base }), /已保留/);
+  assert.deepEqual(await service.load(), before);
+  assert.equal(notices.length, 0);
+  service.failpoint = null;
+  assert.equal((await store.save({ domain: 'reminder', changes, base })).ok, true);
+  assert.equal((await service.load()).usage.budget.amount, 24);
+});

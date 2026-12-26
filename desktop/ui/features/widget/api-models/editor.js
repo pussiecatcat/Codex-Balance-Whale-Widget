@@ -112,7 +112,7 @@ export function createApiModelsEditor({ document: doc, window: win, store, reque
     detailRow(rows, '额度（订阅/资源包）', quotaSummary(model, value) + quotaAlert, '编辑', () => done(() => openQuotaEditor(model)));
     detailRow(rows, '单价', priceSummary(model));
     detailRow(rows, '已观测消费', estimate === null ? '暂无金额记录' : '已观测消费 ' + money(estimate, value.currency || model.currency), '', '', '来自本机已记录的会话用量，金额按当前模型价格估算。');
-    if (model.template === 'deepseek') detailRow(rows, '余额校正', numeric(value?.balance) === null ? '尚未观测余额' : '已观测余额', '校正', () => done(() => onBalanceReconcile()));
+    if (model.template === 'deepseek') detailRow(rows, '余额校正', '当前 Codex API 账本', '校正', () => done(() => onBalanceReconcile()), '仅校正 Codex 当前使用的 API 的本地消耗，独立模型的余额和价格不会改变。');
     title.textContent = model.name + (model.template === 'deepseek' ? '（内置）' : '');
   }
 
@@ -201,8 +201,9 @@ export function createApiModelsEditor({ document: doc, window: win, store, reque
       key: spec.bubble,
       config,
       save: async edited => {
-        try { await request('/api/models', 'PUT', { id: model.id, template: model.template, bubbleSettings: { [spec.bubble]: edited } }); await finishSave(model.id); toast('提示气泡已保存'); }
-        catch (error) { toast(error.message); }
+        await request('/api/models', 'PUT', { id: model.id, template: model.template, bubbleSettings: { [spec.bubble]: edited } });
+        await finishSave(model.id);
+        toast('提示气泡已保存');
       },
     });
   }

@@ -1,4 +1,27 @@
 import { openOver } from '../../services/layers.js';
+// Full settings opens the editor in the widget. Read from the store at
+// open time, not from a possibly older in-memory preview from the menu.
+export function createStoredReminderOpener({ settings, open, window }) {
+  let opening = false;
+  return async kind => {
+    if (opening || window.__dshwRemindMask?.isConnected) return;
+    if (!settings) throw new Error('设置服务不可用');
+    opening = true;
+    try {
+      const response = await settings.read('reminder');
+      const initial = response?.values?.reminder?.[kind];
+      if (!response?.ok || !initial) throw new Error(response?.error || '读取提醒失败');
+      if (window.__dshwRemindMask?.isConnected) return;
+      open(kind, async edited => {
+        const saved = await settings.write({ domain: 'reminder', base: { [kind]: initial }, changes: { [kind]: edited } });
+        if (!saved?.ok) throw new Error(saved?.conflicts?.length
+          ? '此提醒已在其他窗口修改。当前输入已保留，请先核对后重新打开。'
+          : saved?.error || '保存未完成，请重试');
+      }, { ...structuredClone(initial), saveImmediately: true });
+    } finally { opening = false; }
+  };
+}
+
 // Reminder/budget editor. It borrows the bubble editor"s live state and its
 // temporary render/quick-edit overrides through ctx; those bindings belong to
 // the entry and must stay writable there.
@@ -12,6 +35,7 @@ export function createReminderEditor(deps) {
     usageAlertModsResolved,
   } = deps;
   return function usageAlertBudgetEditor(key, onSave, customConfig, onCancel) {
+      let cancelOpening;
       try {
         var isCost = key === 'turnCost';
         var isAlert = key === 'alert';
@@ -52,6 +76,12 @@ export function createReminderEditor(deps) {
         title.className = 'dshwv-bubtitle';
         title.textContent = '编辑 ' + (isCost ? '每轮消耗' : isWait ? (key === 'approval' ? '授权' : '提问') : isAlert ? '余额预警' : '今日预算') + '提示内容(可拖动下方模块入框)';
         card.appendChild(title);
+        if (cfg.saveImmediately) {
+          var hint = document.createElement('p');
+          hint.className = 'dshwv-usage-hint';
+          hint.textContent = '在这里保存会立即生效，设置页其他未保存的修改仍保留在草稿中。';
+          card.appendChild(hint);
+        }
         var secCond = document.createElement('div');
         secCond.className = 'dshwv-bubsec dshwv-bubsec-first';
         secCond.textContent = isCost ? '显示条件与关闭时间' : isWait ? '' : isAlert ? '触发条件(余额低于该值时提醒)' : '触发条件(今日已观测达到该值时提醒)';
@@ -59,7 +89,7 @@ export function createReminderEditor(deps) {
         var chk = document.createElement('input');
         chk.type = 'checkbox';
         chk.className = 'dshwv-check';
-        chk.checked = isCost ? ctx.turnCostOn : !!cfg.on;
+        chk.checked = isCost ? cfg.on ?? ctx.turnCostOn : !!cfg.on;
         var numInp = document.createElement('input');
         numInp.type = 'number';
         numInp.min = '0';
@@ -105,14 +135,14 @@ export function createReminderEditor(deps) {
         var acChk = document.createElement('input');
         acChk.type = 'checkbox';
         acChk.className = 'dshwv-check';
-        acChk.checked = isCost ? ctx.turnCostCloseMs > 0 : cfg.autoClose !== false;
         var defSec = Number(cfg.ttlSec);
-        if (isCost) defSec = Math.max(0, Math.round(ctx.turnCostCloseMs / 1000));
-        else if (!isFinite(defSec) || defSec <= 0) defSec = 6;
+        if (!Number.isFinite(defSec) || defSec < 0) defSec = isCost ? Math.max(0, ctx.turnCostCloseMs / 1000) : 6;
+        acChk.checked = isCost ? defSec > 0 : cfg.autoClose !== false && defSec > 0;
         var secInp = document.createElement('input');
         secInp.type = 'number';
         secInp.min = '0';
-        secInp.step = '1';
+        secInp.step = 'any';
+        if (isCost) secInp.max = '3600';
         secInp.className = 'dshwv-number';
         secInp.style.width = '56px';
         secInp.value = String(defSec);
@@ -183,8 +213,11 @@ export function createReminderEditor(deps) {
         });
         var btns = document.createElement('div');
         btns.className = 'dshwv-bubbtns';
+        cancelOpening = cleanup;
         var editorCompleted = false;
+        var saving = false;
         function cleanup(outcome) {
+          if (editorCompleted || (saving && outcome !== 'saved')) return;
           try {
             WhaleMoney.clearBindings(mask);
             document.body.removeChild(mask);
@@ -232,20 +265,40 @@ export function createReminderEditor(deps) {
         okBtn.type = 'button';
         okBtn.className = 'dshwv-bubbtn dshwv-bubbtn-ok';
         okBtn.textContent = '保存';
-        okBtn.addEventListener('click', function () {
+        var errorBox = document.createElement('p');
+        errorBox.className = 'whale-sound-error';
+        errorBox.setAttribute('role', 'alert');
+        errorBox.hidden = true;
+        card.appendChild(errorBox);
+        okBtn.addEventListener('click', async function () {
+          if (saving || editorCompleted) return;
           if (!isCost && !isWait && !numInp.reportValidity()) return;
+          if (!isWait && !cfg.layoutOnly && !secInp.reportValidity()) return;
           try {
             bubbleRowsCanon(step.modules);
           } catch (err) {}
           var o = {
             on: chk.checked,
             lines: JSON.parse(JSON.stringify(step.modules)),
-            autoClose: isCost ? Number(secInp.value) > 0 : acChk.checked,
+            autoClose: acChk.checked && Number(secInp.value) > 0,
             ttlSec: isCost && !acChk.checked ? 0 : Math.max(0, Number(secInp.value) || 0)
           };
           if (!isCost && !isWait) { if (isAlert) o.below = nativeDraft; else o.amount = nativeDraft; }
-          cleanup('saved');
-          if (onSave) onSave(o);
+          saving = true;
+          card.inert = true;
+          errorBox.hidden = true;
+          okBtn.textContent = '保存中…';
+          try {
+            await onSave(o);
+            cleanup('saved');
+          } catch (error) {
+            saving = false;
+            card.inert = false;
+            okBtn.textContent = '保存';
+            errorBox.textContent = error?.message || '保存失败，输入已保留';
+            errorBox.hidden = false;
+            errorBox.scrollIntoView({ block: 'nearest' });
+          }
         });
         btns.appendChild(okBtn);
         card.appendChild(btns);
@@ -274,7 +327,7 @@ export function createReminderEditor(deps) {
             var amount = isAlert || isCost || isWait ? null : nativeDraft;
             var previewNotice = WhaleTurnNotice.snapshot({ ok: true, amount: 0.08, costState: 'estimated', tokens: 12840, sessionLabel: '当前对话', byModel: { preview: { input_tokens: 10240, output_tokens: 2600, cached_input_tokens: 6000, reasoning_output_tokens: 800 } } }, state.currency);
             if (customConfig && customConfig.previewNotice) previewNotice = customConfig.previewNotice;
-            if (it && Array.isArray(it.modules) && bubbleEditorState.pvPrevEl) bubblePreviewInto(bubbleEditorState.pvPrevEl, usageAlertModsResolved(it.modules, below, amount, isCost || customConfig ? previewNotice : null));
+            if (it && Array.isArray(it.modules) && bubbleEditorState.pvPrevEl) bubblePreviewInto(bubbleEditorState.pvPrevEl, usageAlertModsResolved(it.modules, below, amount, isCost || customConfig?.previewNotice ? previewNotice : null));
           } catch (err) {}
         };
         function editNativeAmount() {
@@ -295,6 +348,9 @@ export function createReminderEditor(deps) {
         document.body.appendChild(mask);
         ctx.renderPal();
         ctx.renderPv();
-      } catch (err) {}
+      } catch (err) {
+        if (window.__dshwRemindMask?.isConnected) cancelOpening?.();
+        throw err;
+      }
   };
 }

@@ -34,7 +34,7 @@ export class TurnAccounting {
     // merging records from another key.
     const subscription = this.mode() !== 'api';
     if (subscription) {
-      try { context = this.config.identityContext?.() || context; }
+      try { context = this.config.identityContext?.() || null; }
       catch { context = null; }
     }
     if (!context) return;
@@ -44,9 +44,11 @@ export class TurnAccounting {
     // scope; otherwise prefer the provider currency last observed for this
     // account over the configured one (they differ for DeepSeek + USD settings).
     const parent = meta.isSubagent ? this.findRoot(meta.rootTurnId) : null;
+    if (parent) context = parent.context;
     const currency = parent?.currency || this.balance.currencyFor(context);
     const entry = { ...safeTurn(meta), context, currency, pricingCurrency: subscription ? '' : context.setting.currency,
       scope: parent?.scope || this.balance.scope(context, currency),
+      ledgerKind: parent?.ledgerKind || (subscription ? 'subscription' : 'api'),
       scopeUsed: false, canQuery: !subscription && context.degraded !== true, concurrent: !meta.isSubagent && roots.length > 0 };
     if (!meta.isSubagent) for (const active of roots) active.concurrent = true;
     // Subagents contribute tokens, not overlapping API-balance intervals.
@@ -84,7 +86,7 @@ export class TurnAccounting {
   persistTurn(turn, stage, meta = turn, extra = {}) {
     if (this.closed) return;
     this.journal.put({ stage, accountId: turn.context.accountId, currency: turn.currency || turn.context.setting.currency,
-      scope: turn.scope, pricing: turn.context.setting.models, pricingCurrency: turn.pricingCurrency || '', meta: { ...meta, partial: !!turn.partial }, start: turn.startSample,
+      scope: turn.scope, ledgerKind: turn.ledgerKind, pricing: turn.context.setting.models, pricingCurrency: turn.pricingCurrency || '', meta: { ...meta, partial: !!turn.partial }, start: turn.startSample,
       concurrent: !!turn.concurrent, ...extra });
   }
   prepareRecovery() {
@@ -101,7 +103,7 @@ export class TurnAccounting {
       const matches = current?.accountId === saved.accountId;
       const context = matches ? { ...current, setting: { ...current.setting, models: saved.pricing } } :
         { accountId: saved.accountId, model: '', setting: { currency, models: saved.pricing } };
-      const turn = { ...saved.meta, context, currency, pricingCurrency: saved.pricingCurrency || '', scope, scopeUsed: true, canQuery: matches, startSample: saved.start,
+      const turn = { ...saved.meta, context, currency, ledgerKind: saved.ledgerKind, pricingCurrency: saved.pricingCurrency || '', scope, scopeUsed: true, canQuery: matches, startSample: saved.start,
         start: Promise.resolve(saved.start || { ok: false }), concurrent: saved.concurrent };
       if (saved.stage === 'pending-cost') {
         // A restart cannot turn a later shared-key debit into an exact old bill.
@@ -180,7 +182,7 @@ export class TurnAccounting {
     const base = { id: meta.id, sessionId: meta.sessionId || turn.sessionId, turnId: meta.turnId,
       sessionLabel: String(meta.sessionLabel || turn.sessionLabel || '').slice(0, 120),
       rootTurnId: meta.rootTurnId || turn.rootTurnId || meta.turnId, ts: meta.ts || this.clock(), outcome,
-      partial: !!turn.partial, historical: !!meta.historical, accountId: context.accountId,
+      partial: !!turn.partial, historical: !!meta.historical, accountId: context.accountId, ledgerKind: turn.ledgerKind,
       failureKind: outcome === 'failed' && meta.failureKind === 'high-demand' ? 'high-demand' : null };
     if (turn.isSubagent || meta.isSubagent) {
       const currency = turn.currency || this.balance.currencyFor(context);

@@ -3,7 +3,7 @@ import { ledgerDayKey } from '../../shared/ledger-day.js';
 
 // API usage overview formatting and its compact daily summary view.
 export function createUsageOverviewView(deps) {
-  const { document, WhaleMoney, getCurrency, getMain, getPanel, openRecords,
+  const { document, WhaleMoney, getCurrency, getMain, getPanel, openRecords, reconcile,
     dismissLedgerWarning, nowMs = Date.now } = deps;
     function whaleCurrencySymbol() {
       return WhaleMoney.symbol();
@@ -115,6 +115,15 @@ export function createUsageOverviewView(deps) {
         openRecords();
       });
       wrap.appendChild(more);
+      if (d.canReconcile && reconcile) {
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'dshwv-usage-more';
+        edit.dataset.action = 'reconcile-usage';
+        edit.textContent = '校正当前 API 今日消耗';
+        edit.addEventListener('click', event => { event.stopPropagation(); reconcile(); });
+        wrap.appendChild(edit);
+      }
       (getMain() || getPanel()).appendChild(wrap);
     }
   return { currencySymbol: whaleCurrencySymbol, money: usageMoney, moneyText: usageMoneyText,

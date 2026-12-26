@@ -117,9 +117,10 @@ class SettingsStore {
       applied[key] = changes[key];
     }
 
-    await adapter.write(next, { changes: applied, base: current });
+    const committed = await adapter.write(next, { changes: applied, base: current });
     const saved = clone(await adapter.read());
-    this.onChange({ domain, values: saved, keys: Object.keys(applied) });
+    const notifications = adapter.notifications?.(committed) || [{ domain, values: saved, keys: Object.keys(applied) }];
+    for (const change of notifications) this.onChange(clone(change));
     return { ok: true, applied, values: saved };
   }
 
@@ -142,12 +143,64 @@ class SettingsStore {
   }
 }
 
+// Editing one reminder is one transaction. Expose only editable data in the
+// waiting prompts so an independent change to their audio is never overwritten.
+function reminderView({ size, usage }) {
+  return {
+    turnCost: { lines: usage.turnCost.lines, on: size.turnCostOn, ttlSec: size.turnCostCloseMs / 1000 },
+    alert: usage.alert, budget: usage.budget,
+    question: { lines: usage.events.question.lines },
+    approval: { lines: usage.events.approval.lines },
+  };
+}
+
+function createReminderDomain(service) {
+  return {
+    read: async () => reminderView(await service.load()),
+    async write(_next, { changes, base }) {
+      const [kind] = Object.keys(changes);
+      const edit = changes[kind];
+      if (Object.keys(changes).length !== 1 || !Object.hasOwn(base, kind) || !Array.isArray(edit?.lines)) {
+        throw new Error('提醒内容格式无效');
+      }
+      const current = await service.load();
+      if (!sameValue(reminderView(current)[kind], base[kind])) throw new Error('提醒已改变，请重新加载后重试');
+      const size = { ...current.size }, usage = { ...current.usage };
+      const sizeKeys = [], usageKeys = [];
+      if (kind === 'turnCost') {
+        if (typeof edit.on !== 'boolean' || !Number.isFinite(edit.ttlSec)) throw new Error('任务提示设置无效');
+        size.turnCostOn = edit.on;
+        size.turnCostCloseMs = Math.round(edit.ttlSec * 1000);
+        for (const key of ['turnCostOn', 'turnCostCloseMs']) if (size[key] !== current.size[key]) sizeKeys.push(key);
+        usage.turnCost = { ...usage.turnCost, lines: edit.lines };
+        usageKeys.push('turnCost');
+      } else if (kind === 'question' || kind === 'approval') {
+        usage.events = { ...usage.events, [kind]: { ...usage.events[kind], lines: edit.lines } };
+        usageKeys.push('events');
+      } else {
+        const limit = kind === 'alert' ? 'below' : 'amount';
+        if (!Number.isFinite(edit.ttlSec) || edit.ttlSec < 0 || !Number.isFinite(edit[limit])) throw new Error('提醒数值无效');
+        usage[kind] = { ...usage[kind], lines: edit.lines, on: !!edit.on, autoClose: !!edit.autoClose,
+          ttlSec: edit.ttlSec, [limit]: edit[limit] };
+        usageKeys.push(kind);
+      }
+      const saved = await service.save({ schemaVersion: current.schemaVersion, revision: current.revision, size, usage });
+      return { saved, sizeKeys, usageKeys };
+    },
+    notifications({ saved, sizeKeys, usageKeys }) {
+      const updates = [{ domain: 'usage', values: saved.usage, keys: usageKeys }];
+      if (sizeKeys.length) updates.push({ domain: 'size', values: saved.size, keys: sizeKeys });
+      return updates;
+    },
+  };
+}
+
 // Both domains use the service's existing transaction and revision checks.
 // Apply only changed keys to a fresh snapshot, never a pre-await full document.
 function createSoundSettingsDomains(service) {
   const view = (snapshot, domain) => domain === 'completion'
     ? { turnCostOn: snapshot.size.turnCostOn, on: snapshot.usage.taskEnd.on } : snapshot[domain];
-  return Object.fromEntries(['size', 'usage', 'completion'].map(domain => [domain, {
+  const domains = Object.fromEntries(['size', 'usage', 'completion'].map(domain => [domain, {
     read: async () => view(await service.load(), domain),
     write: async (_next, { changes, base }) => {
       const current = await service.load();
@@ -164,6 +217,7 @@ function createSoundSettingsDomains(service) {
       await service.save(command);
     },
   }]));
+  return { ...domains, reminder: createReminderDomain(service) };
 }
 
 module.exports = { SettingsStore, sameValue, createSoundSettingsDomains };

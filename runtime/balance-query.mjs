@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 // account/currency scope. It never owns a turn or a notification.
 export class BalanceQuery {
   #activeScope = null;
+  #activeIdentity = null;
 
   constructor({ config, provider, ledger, clock = Date.now }) {
     this.config = config;
@@ -25,7 +26,7 @@ export class BalanceQuery {
     // covers the window before the first UI read. Only then fall back to the
     // configured currency.
     const active = this.#activeScope;
-    if (active && active.startsWith(c.accountId + '-')) return active.slice(c.accountId.length + 1);
+    if (active && this.#activeIdentity === this.balanceIdentity(c)) return active.slice(c.accountId.length + 1);
     const latest = this.latestQueries.get(this.balanceIdentity(c));
     return latest?.payload?.currency || c.setting.currency;
   }
@@ -53,6 +54,17 @@ export class BalanceQuery {
     if (!latest || latest.sequence <= (cached.sequence || 0)) return cached;
     return latest.identity === this.balanceIdentity(c) ? latest : null;
   }
+  // A manual change is an ordering boundary even if a provider response
+  // arrives later with a fresh timestamp. Drop cached samples and detach
+  // pre-edit requests. Their finally blocks must not evict a newer request.
+  invalidateAfterCorrection(c) {
+    for (const map of [this.cache, this.inFlight]) {
+      for (const key of map.keys()) if (key.startsWith(c.accountId + ':')) map.delete(key);
+    }
+    for (const map of [this.latestSamples, this.latestQueries]) {
+      for (const [key, sample] of map) if (sample.accountId === c.accountId) map.delete(key);
+    }
+  }
   stoppedBalance() { return { ok: false, code: 'STOPPED', error: '挂件正在退出，余额将在下次启动时刷新' }; }
   async getBalance({ force = false, context = null } = {}) {
     if (this.closed) return this.stoppedBalance();
@@ -75,12 +87,17 @@ export class BalanceQuery {
       return value;
     };
     if (!force && cached && this.clock() - cached.at < Math.min(c.setting.refreshSeconds, 25) * 1000) return deliver(this.decorate(c, cached.payload));
-    if (this.inFlight.has(cacheKey)) return deliver(await this.inFlight.get(cacheKey));
+    if (this.inFlight.has(cacheKey)) return deliver(await this.inFlight.get(cacheKey).request);
     const sequence = ++this.balanceSequence;
-    const request = (async () => {
+    const ticket = {};
+    this.inFlight.set(cacheKey, ticket);
+    const detached = () => this.inFlight.get(cacheKey) !== ticket;
+    const superseded = () => ({ ok: false, stale: true, superseded: true, currency: this.currencyFor(c), code: 'RECONCILED' });
+    ticket.request = (async () => {
       try {
         const payload = await this.provider.balance(c);
         if (this.closed) return this.stoppedBalance();
+        if (detached()) return superseded();
         const scope = this.scope(c, payload.currency);
         const latest = this.newestBalanceSample(c, payload.currency);
         if (latest && (sequence < latest.sequence || latest.identity !== identity && !this.isCurrentBalanceContext(c))) {
@@ -91,26 +108,30 @@ export class BalanceQuery {
             ...(latest.identity !== identity ? { stale: true } : {}) };
         }
         const meterKey = createHash('sha256').update(identity).digest('hex');
-        this.ledger.observe(scope, { ...payload, meterKey });
-        const sample = { at: this.clock(), sequence, identity, payload };
+        const at = this.clock();
+        this.ledger.observe(scope, { ...payload, meterKey }, at);
+        const sample = { at, accountId: c.accountId, sequence, identity, payload };
         this.latestSamples.set(scope, sample);
         this.latestQueries.set(identity, sample);
         this.cache.set(cacheKey, sample);
         return this.decorate(c, payload);
       } catch (error) {
         if (this.closed) return this.stoppedBalance();
+        if (detached()) return superseded();
         const fallback = this.balanceCache(c, cacheKey);
         if (error.transient && fallback) return { ...this.decorate(c, fallback.payload), stale: true, error: error.message };
-        return { ok: false, code: error.code || 'ERROR', error: error.code ? error.message : '余额服务暂时不可用', providerName: c.providerName, dashboardUrl: c.dashboardUrl, baseUrl: c.baseUrl, todayUsage: this.ledger.today(this.scope(c, c.setting.currency)).total, currency: c.setting.currency, usageMode: 'ledger' };
-      } finally { this.inFlight.delete(cacheKey); }
+        return { ok: false, code: error.code || 'ERROR', error: error.code ? error.message : '余额服务暂时不可用', providerName: c.providerName, dashboardUrl: c.dashboardUrl, baseUrl: c.baseUrl, todayUsage: this.ledger.today(this.scope(c, c.setting.currency), this.clock()).total, currency: c.setting.currency, usageMode: 'ledger' };
+      } finally { if (!detached()) this.inFlight.delete(cacheKey); }
     })();
-    this.inFlight.set(cacheKey, request);
-    return deliver(await request);
+    return deliver(await ticket.request);
   }
   decorate(c, payload, { activate = true } = {}) {
     const scope = this.scope(c, payload.currency);
-    const today = this.ledger.today(scope);
-    if (activate && this.isCurrentBalanceContext(c)) this.#activeScope = scope;
+    const today = this.ledger.today(scope, this.clock());
+    if (activate && this.isCurrentBalanceContext(c)) {
+      this.#activeScope = scope;
+      this.#activeIdentity = this.balanceIdentity(c);
+    }
     return { ...payload, todayUsage: today.total, observedSince: today.since, usageMode: 'ledger', usageNote: today.note };
   }
 }

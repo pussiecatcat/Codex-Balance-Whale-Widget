@@ -49,6 +49,7 @@ function cleanEntry(entry) {
   if (!meta.id || !['active', 'settling', 'pending-cost'].includes(entry.stage)) return null;
   const scope = text(entry.scope);
   return { stage: entry.stage, accountId: entry.accountId, currency: entry.currency,
+    ledgerKind: ['api', 'subscription'].includes(entry.ledgerKind) ? entry.ledgerKind : undefined,
     pricing: safePrices(entry.pricing), meta, start: safeSample(entry.start),
     concurrent: entry.concurrent === true, dueAt: finite(entry.dueAt),
     scope: /^[a-f0-9]{24}-[A-Z]{3}$/.test(scope) && scope.startsWith(entry.accountId + '-') ? scope : '' };

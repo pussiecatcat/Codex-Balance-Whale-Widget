@@ -48,8 +48,8 @@ $whaleLastLaunch = [DateTime]::MinValue; $whaleHeartbeat = [DateTime]::MinValue;
 $whaleSequence = 0
 $whaleStateFile = Join-Path $DataDir 'supervisor-state.json'
 $whaleParentPid = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $PID)).ParentProcessId
-@{ pid=$PID; parentPid=$whaleParentPid; consoleAttached=[WhaleWindows]::HasConsole(); startedAt=[DateTime]::UtcNow.ToString('o'); host='PowerShell' } | ConvertTo-Json | Set-Content -LiteralPath $whaleStateFile -Encoding utf8
-function Read-WhaleJson([string]$File) { try { if (Test-Path -LiteralPath $File) { Get-Content -LiteralPath $File -Raw | ConvertFrom-Json } else { @{} } } catch { @{} } }
+@{ pid=$PID; pluginRoot=(Split-Path -Parent $PSScriptRoot); parentPid=$whaleParentPid; consoleAttached=[WhaleWindows]::HasConsole(); startedAt=[DateTime]::UtcNow.ToString('o'); host='PowerShell' } | ConvertTo-Json | Set-Content -LiteralPath $whaleStateFile -Encoding utf8
+function Read-WhaleJson([string]$File) { try { if (Test-Path -LiteralPath $File) { Get-Content -LiteralPath $File -Encoding utf8 -Raw | ConvertFrom-Json } else { @{} } } catch { @{} } }
 # Configuration changes only on an explicit user action. Re-reading the same
 # files every 100 ms was part of the measured idle CPU cost; the timestamp is a
 # cheap way to keep the loop responsive without parsing each time.
@@ -90,6 +90,9 @@ function Send-WhaleHost($State) {
     } catch { return $false }
     finally { if ($whaleWriter) { $whaleWriter.Dispose() }; if ($whaleReader) { $whaleReader.Dispose() }; if ($whalePipeClient) { $whalePipeClient.Dispose() } }
 }
+$whaleIdleAt = [DateTime]::MinValue
+$whaleManifest = Join-Path (Split-Path -Parent $PSScriptRoot) '.codex-plugin\plugin.json'
+$whaleBuild = if (Test-Path -LiteralPath $whaleManifest) { (Get-Content -LiteralPath $whaleManifest -Encoding utf8 -Raw | ConvertFrom-Json).version }
 $whaleFatal = $false
 $whaleStackAttempts = 0; $whaleStackRepairs = 0; $whaleLastStackAttempt = [DateTime]::MinValue
 try {
@@ -106,6 +109,19 @@ try {
         $whalePause = Read-WhaleJsonCached (Join-Path $DataDir 'pause-until-host-exit.json')
         if (!$whaleState.hostAlive -and !$whalePause.pauseAll) { Remove-Item -LiteralPath (Join-Path $DataDir 'pause-until-host-exit.json') -ErrorAction SilentlyContinue }
         if ($whaleChild -and $whaleChild.HasExited) { [WhaleWindows]::StopFollowing(); $whaleChild.Dispose(); $whaleChild = $null; $whaleOverlay='0'; $whaleOwner='0'; $whaleLastMessage='' }
+        # A fresh install may have no Electron child until Codex first opens.
+        # Record that state independently and retire it as soon as it changes.
+        $whaleWaiting = !$whaleChild -and !$whaleState.hostAlive -and !$whaleStandalone -and $whaleConfig.enabled -eq $true -and $whaleConfig.pluginRoot -eq (Split-Path -Parent $PSScriptRoot) -and !$whalePause.pauseAll
+        if ($whaleWaiting -and ($whaleNow - $whaleIdleAt).TotalSeconds -ge 2) {
+            Write-WhaleJsonAtomic (Join-Path $DataDir 'follow-state.json') @{
+                supervisorPid=$PID; buildVersion=$whaleBuild; childPid=$null; reason='waiting-for-host'
+                state=@{ hostAlive=$false; mode='follow-codex' }; at=$whaleNow.ToString('o')
+            }
+            $whaleIdleAt = $whaleNow
+        } elseif (!$whaleWaiting -and $whaleIdleAt -ne [DateTime]::MinValue) {
+            Write-WhaleJsonAtomic (Join-Path $DataDir 'follow-state.json') @{ supervisorPid=$PID; state=$whaleState; at=$whaleNow.ToString('o') }
+            $whaleIdleAt = [DateTime]::MinValue
+        }
         if (!$whaleChild -and ($whaleState.hostAlive -or $whaleStandalone) -and ($whaleNow - $whaleLastLaunch).TotalSeconds -gt 4) {
             $whaleConfig = Read-WhaleJsonCached (Join-Path $DataDir 'follow-config.json')
             $whalePause = Read-WhaleJsonCached (Join-Path $DataDir 'pause-until-host-exit.json')

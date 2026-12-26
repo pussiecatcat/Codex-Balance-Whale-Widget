@@ -184,7 +184,7 @@ test('failed task registration leaves a running installation untouched and canno
     fs.writeFile(path.join(data, 'follow-config.json'), '{"sentinel":"keep-current-monitor"}'),
     fs.writeFile(path.join(data, 'follow-install.json'), '{"sentinel":"previous-success"}'),
     fs.copyFile(new URL('../scripts/install-follow.ps1', import.meta.url), path.join(scripts, 'install-follow.ps1')),
-    fs.writeFile(path.join(scripts, 'build-launcher.ps1'), 'param([string]$DataDir)\nWrite-Output ' + quote(launcher)),
+    fs.writeFile(path.join(scripts, 'build-launcher.ps1'), '\uFEFFparam([string]$DataDir)\nWrite-Output ' + quote(launcher)),
     fs.writeFile(path.join(desktop, 'supervisor.ps1'), 'param([string]$DataDir,[switch]$Stop)\nSet-Content -LiteralPath (Join-Path $DataDir stop-was-called) -Value yes'),
   ]);
   const harness = path.join(temporary, 'simulate-install.ps1');

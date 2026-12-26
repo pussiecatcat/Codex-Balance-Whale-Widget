@@ -128,3 +128,106 @@ test('startup migration merges legacy files once, even for read-only users', t =
   assert.equal(store.migrateLegacy(), false, 'a second startup is a no-op');
   assert.equal(fs.existsSync(path.join(dir, 'providers.legacy-backup.json')), true);
 });
+
+const validProviders = { version: 2, codexApi: { currency: 'USD' }, diyModels: [{ id: 'kept', template: 'deepseek' }] };
+
+test('merged storage validates both domains before accepting or rotating a snapshot', t => {
+  for (const broken of [{}, { ...validProviders, codexApi: [] }, { ...validProviders, diyModels: {} },
+    { ...validProviders, diyModels: [null] }, { version: 2, codexApi: {} }]) {
+    const store = new ProviderStore({ dataDir: fixture(t) });
+    fs.writeFileSync(store.file, JSON.stringify(broken));
+    const backup = '\uFEFF' + JSON.stringify(validProviders);
+    fs.writeFileSync(store.file + '.bak', backup);
+    assert.deepEqual(store.read(), validProviders);
+    assert.match(store.recoveryWarning, /恢复/);
+    store.writeCodex({ currency: 'CNY' });
+    assert.equal(fs.readFileSync(store.file + '.bak', 'utf8'), backup);
+    assert.deepEqual(new ProviderStore({ dataDir: store.dataDir }).read().diyModels, validProviders.diyModels);
+    store.writeCodex({ currency: 'USD' });
+    assert.equal(JSON.parse(fs.readFileSync(store.file + '.bak', 'utf8')).codexApi.currency, 'CNY');
+  }
+});
+
+test('invalid primary plus invalid backup cannot be normalized, saved or restored', t => {
+  const store = new ProviderStore({ dataDir: fixture(t) });
+  const primary = JSON.stringify({ version: 2, codexApi: null, diyModels: [] });
+  const backup = JSON.stringify({ version: 2, codexApi: {} });
+  fs.writeFileSync(store.file, primary);
+  fs.writeFileSync(store.file + '.bak', backup);
+  assert.throws(() => store.writeCodex({}), /损坏/);
+  assert.throws(() => store.write(validProviders), /损坏/);
+  assert.equal(store.restoreBackup(), false);
+  assert.equal(fs.readFileSync(store.file, 'utf8'), primary);
+  assert.equal(fs.readFileSync(store.file + '.bak', 'utf8'), backup);
+});
+
+test('a higher provider schema stays intact even with cached data and a valid v2 backup', t => {
+  const store = new ProviderStore({ dataDir: fixture(t) });
+  store.write(validProviders);
+  const future = JSON.stringify({ ...validProviders, version: 3, unknown: 'retain' });
+  const backup = JSON.stringify(validProviders);
+  fs.writeFileSync(store.file + '.bak', backup);
+  fs.writeFileSync(store.file, future);
+  for (const call of [() => store.read(), () => store.writeModels([]), () => store.write(validProviders),
+    () => store.restoreBackup(), () => store.writeCodex({})]) {
+    assert.throws(call, /版本/);
+    assert.equal(fs.readFileSync(store.file, 'utf8'), future);
+    assert.equal(fs.readFileSync(store.file + '.bak', 'utf8'), backup);
+  }
+});
+
+test('a future backup and malformed updates also fail closed', t => {
+  const store = new ProviderStore({ dataDir: fixture(t) });
+  assert.throws(() => store.write({ ...validProviders, diyModels: false }), /损坏/);
+  assert.equal(fs.existsSync(store.file), false);
+  const backup = JSON.stringify({ ...validProviders, version: 3, unsupported: true });
+  fs.writeFileSync(store.file, '{broken');
+  fs.writeFileSync(store.file + '.bak', backup);
+  assert.throws(() => store.writeModels([]), /版本/);
+  assert.equal(fs.readFileSync(store.file + '.bak', 'utf8'), backup);
+  assert.equal(fs.readFileSync(store.file, 'utf8'), '{broken');
+});
+
+test('a healthy v2 primary cannot rotate over a future backup and a missing primary uses its own backup first', t => {
+  const store = new ProviderStore({ dataDir: fixture(t) });
+  const v2 = JSON.stringify({ ...validProviders, extension: { retained: true } });
+  const v3 = JSON.stringify({ ...validProviders, version: 3, extension: { future: true } });
+  fs.writeFileSync(store.file, v2);
+  fs.writeFileSync(store.file + '.bak', v3);
+  assert.equal(store.read().version, 2);
+  assert.throws(() => store.writeModels([]), /版本/);
+  assert.equal(fs.readFileSync(store.file, 'utf8'), v2);
+  assert.equal(fs.readFileSync(store.file + '.bak', 'utf8'), v3);
+
+  fs.unlinkSync(store.file);
+  fs.writeFileSync(store.configFile, JSON.stringify({ currency: 'CNY' }));
+  assert.equal(store.migrateLegacy(), false);
+  assert.throws(() => store.writeCodex({}), /版本/);
+  assert.equal(fs.existsSync(store.file), false);
+  fs.writeFileSync(store.file + '.bak', v2);
+  assert.deepEqual(store.read().diyModels, validProviders.diyModels);
+  store.writeCodex({ currency: 'CNY' });
+  assert.equal(store.read().extension.retained, true);
+  assert.equal(fs.readFileSync(store.file + '.bak', 'utf8'), v2);
+});
+
+test('a warm account resolution follows replacement of the recovery file and fails closed on a future schema', t => {
+  const dir = fixture(t);
+  const store = new ProviderStore({ dataDir: dir });
+  const config = new ConfigStore({ dataDir: dir, store, codexHome: dir, env: { FIRST: 'fixture-a', NEXT_ACCOUNT: 'fixture-b' } });
+  fs.writeFileSync(store.file, '{"version":2,"codexApi":[],"diyModels":[]}');
+  const replace = (keyEnv, version = 2) => fs.writeFileSync(store.file + '.bak',
+    JSON.stringify({ version, codexApi: { keyEnv }, diyModels: [] }));
+  replace('FIRST');
+  const first = config.resolve().accountId;
+  assert.equal(config.resolve().accountId, first);
+  assert.equal(config.resolve().accountId, first);
+  replace('NEXT_ACCOUNT');
+  const next = config.resolve();
+  assert.notEqual(next.accountId, first);
+  assert.equal(next.setting.keyEnv, 'NEXT_ACCOUNT');
+  config.resolve();
+  replace('FIRST', 3);
+  assert.throws(() => config.resolve(), /版本/);
+  assert.equal(JSON.parse(fs.readFileSync(store.file + '.bak', 'utf8')).version, 3);
+});

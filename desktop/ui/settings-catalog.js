@@ -544,13 +544,14 @@ export const catalog = (() => {
       type: 'group',
       subFields: [
         { key: 'turnCost.lines', label: '气泡内容' },
-        { key: 'turnCost.bubbleOn', label: '是否冒泡' },
+        { key: 'turnCostOn', label: '是否冒泡' },
+        { key: 'turnCostCloseMs', label: '自动关闭时间（毫秒）' },
       ],
       defaultValue: '任务用量 3 行',
       defaultSource: 'runtime/ledger.mjs#usageDefaults().turnCost.lines',
       editor: { name: 'reminder', args: { kind: 'turnCost' }, label: '打开任务用量提示编辑器' },
-      store: 'usage-settings.json', key: 'events.turnCost.lines', emptyValue: '提交空数组表示清空该组',
-      read: 'GET /api/sound-settings', write: 'whaleDesktop.settings.write（size / usage）',
+      store: 'usage-settings.json + .dshw-size.json', key: 'turnCost.lines / turnCostOn / turnCostCloseMs', emptyValue: '提交空数组表示清空该组',
+      read: 'whaleDesktop.readSettings（reminder）', write: 'whaleDesktop.writeSettings（reminder）',
       dependsOn: ['size.bubbleOn'], hotReload: 'after-save',
       help: {
         use: '改每轮结束时用量气泡里显示哪些内容、按什么样式排。',
@@ -572,7 +573,7 @@ export const catalog = (() => {
       defaultSource: 'runtime/ledger.mjs#usageDefaults().alert.lines',
       editor: { name: 'reminder', args: { kind: 'alert' }, label: '打开余额预警编辑器' },
       store: 'usage-settings.json', key: 'alert.lines / alert.below', emptyValue: '提交空数组表示清空该组',
-      read: 'GET /api/sound-settings', write: 'whaleDesktop.settings.write（size / usage）',
+      read: 'whaleDesktop.readSettings（reminder）', write: 'whaleDesktop.writeSettings（reminder）',
       dependsOn: ['usage.alertOn', 'size.bubbleOn'], hotReload: 'after-save',
       help: {
         use: '余额快用完时弹什么、写什么、链接到哪里。',
@@ -594,7 +595,7 @@ export const catalog = (() => {
       defaultSource: 'runtime/ledger.mjs#usageDefaults().budget.lines',
       editor: { name: 'reminder', args: { kind: 'budget' }, label: '打开每日预算提醒编辑器' },
       store: 'usage-settings.json', key: 'budget.lines / budget.amount', emptyValue: '提交空数组表示清空该组',
-      read: 'GET /api/sound-settings', write: 'whaleDesktop.settings.write（size / usage）',
+      read: 'whaleDesktop.readSettings（reminder）', write: 'whaleDesktop.writeSettings（reminder）',
       dependsOn: ['usage.budgetOn', 'size.bubbleOn'], hotReload: 'after-save',
       help: {
         use: '一天花超预算时看到什么。',
@@ -616,7 +617,7 @@ export const catalog = (() => {
       ],
       defaultValue: null, defaultSource: 'runtime/ledger.mjs#usageDefaults().events.question',
       store: 'usage-settings.json', key: 'events.question.<field>', emptyValue: '缺省按开启、冒泡、静音处理',
-      read: 'GET /api/sound-settings', write: 'whaleDesktop.settings.write（size / usage）',
+      read: 'whaleDesktop.readSettings（reminder）', write: 'whaleDesktop.writeSettings（reminder）',
       dependsOn: ['size.bubbleOn'], hotReload: 'after-save',
       help: {
         use: 'Codex 等你回答问题时提醒你，避免对话一直挂着。',
@@ -637,7 +638,7 @@ export const catalog = (() => {
       ],
       defaultValue: null, defaultSource: 'runtime/ledger.mjs#usageDefaults().events.approval',
       store: 'usage-settings.json', key: 'events.approval.<field>', emptyValue: '缺省按开启、冒泡、静音处理',
-      read: 'GET /api/sound-settings', write: 'whaleDesktop.settings.write（size / usage）',
+      read: 'whaleDesktop.readSettings（reminder）', write: 'whaleDesktop.writeSettings（reminder）',
       dependsOn: ['size.bubbleOn'], hotReload: 'after-save',
       help: {
         use: 'Codex 真正需要你批准时才出现，自动批准的操作不会触发。',

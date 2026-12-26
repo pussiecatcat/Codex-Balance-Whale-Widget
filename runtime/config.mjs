@@ -197,9 +197,11 @@ export class ConfigStore {
   // the previous run. A changed config.toml alters the mtime even when it only
   // introduces a new env_key, so the memorised name list cannot go stale.
   cacheKey() {
-    const parts = [fileStamp(this.file), fileStamp(path.join(this.codexHome, 'config.toml')), fileStamp(path.join(this.codexHome, 'auth.json'))];
-    let projectDir = '';
-    try { projectDir = this.load().projectDir; } catch {}
+    // A damaged or missing main file can leave .bak as the live account
+    // source. Follow the same stamp as load(), including legacy files, and
+    // propagate unreadable/newer records before looking up a cached account.
+    const { projectDir } = this.load();
+    const parts = [this.settingCache.stamp, fileStamp(path.join(this.codexHome, 'config.toml')), fileStamp(path.join(this.codexHome, 'auth.json'))];
     if (projectDir) parts.push(fileStamp(path.join(path.resolve(projectDir), '.codex', 'config.toml')));
     for (const name of ['CODEX_PROFILE', 'OPENAI_BASE_URL', 'OPENAI_API_KEY']) parts.push(name, this.env[name] ?? '');
     for (const name of this.usedEnvNames) parts.push(name, this.env[name] ?? '');

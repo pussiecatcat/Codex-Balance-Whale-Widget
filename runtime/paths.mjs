@@ -57,7 +57,7 @@ function parseText(text, file, backup, onRecover) {
         return value;
       } catch {}
     }
-    throw domainError('本地数据文件损坏或不可读：' + path.basename(file));
+    throw domainError('本地数据文件损坏或不可读：' + path.basename(file), 400, 'INVALID_JSON');
   }
 }
 

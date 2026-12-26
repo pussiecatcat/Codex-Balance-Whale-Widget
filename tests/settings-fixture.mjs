@@ -6,6 +6,82 @@ import { LABELS } from '../desktop/ui/shared/labels.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
+async function verifyReminderSaves({ ev, widgetEv, wait, check, service }) {
+  const preview = () => widgetEv(`(() => {
+    const mask = window.__dshwRemindMask;
+    if (!mask?.isConnected) return null;
+    const box = mask.querySelector('.dshwv-bubpvbox');
+    return { text: box.innerText, rows: box.querySelectorAll('.dshwv-pvrow').length,
+      error: !!mask.querySelector('[role=alert]:not([hidden])') };
+  })()`);
+  const press = label => widgetEv(`(() => {
+    const button = [...window.__dshwRemindMask.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)});
+    button.click();
+  })()`);
+  const close = async label => {
+    await press(label);
+    await wait(async () => !(await preview()), '提醒编辑器关闭');
+  };
+  // Leave a different duration pending. A separate editor must not silently
+  // change the baseline of the draft while we navigate between pages.
+  await ev('__whaleSettingsTest.go("sound")');
+  await ev(`(() => {
+    const row = [...document.querySelectorAll('.set-row')].find(r => r.querySelector('.set-id')?.textContent === 'size.turnCostCloseMs');
+    const input = row.querySelector('input[type=number]');
+    input.value = '17';
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  for (const [page, id, kind] of [
+    ['api', 'usage.reminderModules', 'turnCost'], ['api', 'usage.alertModules', 'alert'],
+    ['api', 'usage.budgetModules', 'budget'], ['sound', 'usage.events.question', 'question'],
+    ['sound', 'usage.events.approval', 'approval'],
+  ]) {
+    const open = async () => {
+      await ev(`__whaleSettingsTest.go(${JSON.stringify(page)})`);
+      await ev(`(() => {
+        const row = [...document.querySelectorAll('.set-row')].find(r => r.querySelector('.set-id')?.textContent === ${JSON.stringify(id)});
+        row.closest('.set-editor-card').querySelector('.set-editor-open').click();
+      })()`);
+      return wait(preview, id + ' 打开');
+    };
+    const before = await open();
+    const original = await service.load();
+    await widgetEv(`(() => {
+      const mask = window.__dshwRemindMask;
+      [...mask.querySelectorAll('.dshwv-bubpal .dshwv-palchip')].find(b => b.textContent.trim() === '文本').click();
+    })()`);
+    const draft = await wait(async () => {
+      const now = await preview();
+      return now?.rows === before.rows + 1 && now;
+    }, id + ' 新增文本');
+    if (kind === 'turnCost') {
+      await widgetEv(`window.__dshwRemindMask.querySelector('input[type=number]').value = '13'`);
+      service.failpoint = stage => { if (stage === 'after-size') throw new Error('模拟第二个文件写入失败'); };
+      try {
+        await press('保存');
+        await wait(async () => (await preview())?.error, '失败时保留草稿并提示');
+        check((await preview()).text === draft.text && (await service.load()).revision === original.revision,
+          '保存失败时设置回滚、草稿保留，可直接重试');
+      } finally { service.failpoint = null; }
+    }
+    await close('保存');
+    const saved = await service.load();
+    const lines = (saved.usage[kind] || saved.usage.events[kind]).lines;
+    check(lines.length === draft.rows && saved.revision !== original.revision, id + ' 写入真实配置');
+    const reopened = await open();
+    check(reopened.text === draft.text && reopened.rows === draft.rows, id + ' 重开保留新内容');
+    await close('取消');
+    check((await service.load()).revision === saved.revision, id + ' 取消不写入');
+  }
+  await ev('__whaleSettingsTest.go("sound")');
+  await ev('__whaleSettingsTest.save()');
+  check(await ev('!document.getElementById("set-conflicts").hidden') && (await service.load()).size.turnCostCloseMs === 13000,
+    '原页面旧草稿与独立编辑器冲突时不能覆盖已保存的 13 秒');
+  await ev('__whaleSettingsTest.revert()');
+  check(await ev('__whaleSettingsTest.state.baseline.size.turnCostCloseMs === 13000 && !__whaleSettingsTest.anyDirty()'),
+    '撤销旧草稿后显示独立编辑器保存的最新值');
+}
+
 export async function verifySettingsWindow({ window, settingsWindow, openSettingsWindow, dispatcher, dataDir, errors, output }) {
   const checks = [];
   const notes = [];
@@ -382,6 +458,8 @@ export async function verifySettingsWindow({ window, settingsWindow, openSetting
     fs.writeFileSync(path.join(shotDir, 'editor-'+entry.editor+'.png'), shot.toPNG());
     await widgetEv(`(() => { for(const d of document.querySelectorAll('dialog[open]')) d.close(); document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); for(const b of document.querySelectorAll('button')) if(b.checkVisibility({visibilityProperty:true}) && ['取消','关闭'].includes(b.textContent.trim())) b.click(); })()`);
   }
+
+  await verifyReminderSaves({ ev, widgetEv, wait, check, service: dispatcher.soundSettings });
 
   // ── 关闭设置窗口不退出挂件 ──────────────────────────────────────────
   const widgetAlive = !window.isDestroyed();

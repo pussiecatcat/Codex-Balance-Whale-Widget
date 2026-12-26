@@ -62,7 +62,7 @@ export function createCoreRoutes(ctx) {
   });
 
   route('/api/reconcile', {
-    GET: () => jsonResult(200, whale.usageRecords()),
+    GET: () => jsonResult(200, whale.usageRecords({ forReconciliation: true })),
     POST: ({ body }) => {
       try { return jsonResult(200, whale.reconcileUsage(json(body))); }
       catch (error) { return jsonResult(error?.status === 409 ? 409 : 400, { ok: false, error: error?.message || '余额校正失败' }); }

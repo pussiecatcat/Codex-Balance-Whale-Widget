@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readJson, writeJson, dayKey, DAY_MS, rounded } from './paths.mjs';
 
+const ARCHIVE_LIMIT = 200000;
 const initialLedger = () => ({ version: 1, revision: 0, date: '', observed: 0, firstObservation: null, lastObservation: null, history: {}, events: [], correctionLog: [] });
 const MONEY_SCALE = 100000000;
 const USAGE_NOTE = '每日合计来自同密钥累计消耗或余额差值；停机或跨午夜的观测间隔归入再次观测日，不能拆成精确逐请求账单。日汇总保留 365 天，明细保留 90 天且最多 20000 条。旧版已删除的日汇总显示未知，不冒充零消费；模型金额为配置价格估算。';
@@ -33,7 +34,10 @@ export class UsageLedger {
       onRecover: () => { recovered = true; },
     });
     const meter = readJson(this.meterFile(scope), null);
-    if (meter && Number.isFinite(meter.at) && (!value.lastObservation || meter.at >= value.lastObservation.at)) {
+    // A crash after a full write can leave the previous sidecar behind. Time
+    // alone cannot order two writes from the same millisecond.
+    if (meter && Number.isFinite(meter.at) && Number.isSafeInteger(meter.revision) &&
+        meter.revision > (value.revision || 0) && (!value.lastObservation || meter.at >= value.lastObservation.at)) {
       value.date = meter.date || value.date;
       value.observed = Number(meter.observed) || 0;
       value.firstObservation = meter.firstObservation ?? value.firstObservation;
@@ -81,13 +85,16 @@ export class UsageLedger {
   }
   clearReadCache(scope) { if (scope) this.todayCache.delete(scope); else this.todayCache.clear(); }
   archiveFile(scope) { return path.join(this.dataDir, 'ledgers', scope + '.archive.json'); }
-  archive(scope, entries, summaries = {}) {
+  archive(scope, entries, summaries = {}, { allowRotation = true } = {}) {
     if (!entries.length && !Object.keys(summaries).length) return;
     const current = readJson(this.archiveFile(scope), { version: 1, events: [], history: {} });
     current.history = { ...(current.history || {}), ...summaries };
     const seen = new Set((current.events || []).map(item => item.id).filter(Boolean));
     for (const item of entries) if (!item.id || !seen.has(item.id)) { current.events.push(item); if (item.id) seen.add(item.id); }
-    current.events = current.events.slice(-200000);
+    if (!allowRotation && current.events.length > ARCHIVE_LIMIT) {
+      throw new Error('归档容量不足，导入会挤掉已有记录，已停止写入');
+    }
+    current.events = current.events.slice(-ARCHIVE_LIMIT);
     writeJson(this.archiveFile(scope), current);
   }
   rollover(led, now) {
@@ -145,58 +152,71 @@ export class UsageLedger {
     const led = this.load(scope);
     if (led.events.some(e => this.sameEvent(e, event))) return false;
     led.events.push({ ...event, day: dayKey(event.ts) });
-    const reference = Math.max(Number(event.ts) || 0, Number(led.lastObservation?.at) || 0, ...led.events.map(item => Number(item.ts) || 0));
-    const cutoff = reference - 90 * 86400000;
-    const keptByAge = led.events.filter(item => Number(item.ts) >= cutoff);
-    const kept = keptByAge.slice(-20000);
-    const keepIds = new Set(kept.map(item => item.id));
-    this.archive(scope, led.events.filter(item => !keepIds.has(item.id)));
-    led.missingSummaryDays = [...new Set([...(led.missingSummaryDays || []), ...led.events.filter(item => !keepIds.has(item.id) && item.day !== led.date && !Object.hasOwn(led.history, item.day)).map(item => item.day)])].slice(-365);
-    led.events = kept;
-    const historyCutoff = dayKey(reference - 365 * 86400000);
+    this.saveWithRetention(scope, led, event.ts);
+    return true;
+  }
+  saveWithRetention(scope, led, now, options) {
+    const reference = led.events.reduce((time, e) => Math.max(time, Number(e.ts) || 0),
+      Math.max(Number(now) || 0, Number(led.lastObservation?.at) || 0));
+    const cutoff = reference - 90 * DAY_MS;
+    const kept = led.events.filter(e => Number(e.ts) >= cutoff).slice(-20000);
+    const remaining = new Set(kept);
+    const displaced = led.events.filter(e => !remaining.has(e));
+    const historyCutoff = dayKey(reference - 365 * DAY_MS);
     const summaries = {};
     for (const day of Object.keys(led.history || {})) if (day < historyCutoff) summaries[day] = led.history[day];
-    this.archive(scope, [], summaries);
+    // If the archive cannot be saved, the original active ledger stays intact.
+    this.archive(scope, displaced, summaries, options);
+    const unknown = displaced.filter(e => e.day !== led.date && !Object.hasOwn(led.history, e.day));
+    led.missingSummaryDays = [...new Set([...(led.missingSummaryDays || []), ...unknown.map(e => e.day)])].slice(-365);
+    led.events = kept;
     for (const day of Object.keys(summaries)) delete led.history[day];
-    this.save(scope, led); return true;
+    this.save(scope, led);
   }
-  // Before the identity ledger existed, subscription turns were written under
-  // whichever API key was configured. Copy the root rows that carry only token
-  // counts into the identity scope so an upgrade does not hide that history.
-  // Rows with an amount are deliberately left alone: their money belongs to the
-  // per-key API ledger and must not be merged into the subscription view.
-  migrateLegacyTokenHistory(targetScope, now = Date.now()) {
-    const target = this.load(targetScope);
-    const seen = new Set(target.events.map(event => event.id).filter(Boolean));
-    const added = [];
-    let names = [];
-    try { names = fs.readdirSync(path.join(this.dataDir, 'ledgers')); } catch { return 0; }
-    for (const name of names) {
-      if (!/^[a-f0-9]{24}-[A-Z]{3}\.json$/.test(name)) continue;
-      const scope = name.slice(0, -5);
-      if (scope === targetScope) continue;
-      let source;
-      try { source = readJson(this.file(scope), null); } catch { continue; }
-      if (!source || !Array.isArray(source.events)) continue;
-      for (const event of source.events) {
-        if (!event || !event.id || event.isSubagent) continue;
-        if (event.source !== 'token-only' || event.cost != null || event.amount != null) continue;
-        if (seen.has(event.id)) continue;
-        seen.add(event.id);
-        added.push({ ...event, day: event.day || dayKey(event.ts), currency: targetScope.slice(-3),
-          cost: null, amount: null, costState: 'unknown', source: 'token-only', migratedFrom: scope });
-      }
+
+  // Modern API and subscription records can both be token-only. Never scan
+  // other accounts or infer ownership from a missing amount. An offline
+  // import must identify the particular old API ledger the user confirmed.
+  legacyTokenRows(targetScope, sourceScope) {
+    if (!sourceScope || sourceScope === targetScope) return [];
+    const source = readJson(this.file(sourceScope), null);
+    if (!source) return [];
+    const targetFile = this.file(targetScope);
+    if (!fs.existsSync(targetFile) && fs.existsSync(targetFile + '.bak')) {
+      throw new Error('目标账本只剩备份，请先核对并恢复后再导入');
+    }
+    const target = readJson(targetFile, initialLedger());
+    const archive = readJson(this.archiveFile(targetScope), { events: [] });
+    if (!Array.isArray(source.events) || !Array.isArray(target.events) || !Array.isArray(archive.events)) {
+      throw new Error('账本格式异常，已停止导入');
+    }
+    const seen = new Set([...target.events, ...archive.events].map(e => e.id));
+    const rows = [];
+    for (const e of source.events) {
+      if (!e?.id || seen.has(e.id) || e.isSubagent || e.migratedFrom || e.ledgerKind) continue;
+      if (e.accountId && e.accountId !== sourceScope.slice(0, -4)) continue;
+      if (e.source !== 'token-only' || e.cost != null || e.amount != null || !Number.isFinite(e.ts)) continue;
+      seen.add(e.id);
+      rows.push({ ...e, day: dayKey(e.ts), currency: targetScope.slice(-3), accountId: targetScope.slice(0, -4),
+        cost: null, amount: null, costState: 'unknown', ledgerKind: 'subscription', migratedFrom: sourceScope });
+    }
+    return rows;
+  }
+  migrateLegacyTokenHistory(targetScope, now = Date.now(), sourceScope = null, confirmedRows = null) {
+    const added = this.legacyTokenRows(targetScope, sourceScope);
+    if (confirmedRows && JSON.stringify(added) !== JSON.stringify(confirmedRows)) {
+      throw new Error('候选记录已变化，请重新预览');
     }
     if (!added.length) return 0;
-    const reference = Math.max(now, ...target.events.map(event => Number(event.ts) || 0), ...added.map(event => Number(event.ts) || 0));
-    const cutoff = reference - 90 * 86400000;
-    const kept = [...target.events, ...added]
-      .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0))
-      .filter(event => (Number(event.ts) || 0) >= cutoff)
-      .slice(-20000);
-    target.events = kept;
-    this.save(targetScope, target);
+    const target = this.load(targetScope);
+    target.events = [...target.events, ...added].sort((a, b) => a.ts - b.ts);
+    this.saveWithRetention(targetScope, target, now, { allowRotation: false });
     return added.length;
+  }
+  correctionSnapshot(scope, now) {
+    const led = this.rollover(this.load(scope), now);
+    return { date: led.date, revision: Number(led.revision || 0), today: { total: led.observed },
+      balance: led.lastObservation?.balance ?? null };
   }
   reconcile(scope, input, now = Date.now()) {
     const led = this.rollover(this.load(scope), now);
@@ -207,21 +227,38 @@ export class UsageLedger {
     const values = {}, fixed = {};
     for (const key of ['opening', 'credits', 'otherDebits', 'last']) {
       const supplied = input?.[key];
-      const raw = typeof supplied === 'number' && supplied > 0 && supplied < 1e-6 ? supplied.toFixed(8) : String(supplied ?? '');
+      if (typeof supplied !== 'string' && typeof supplied !== 'number') throw new Error('校正金额须为非负数字');
+      const raw = typeof supplied === 'number' && supplied > 0 && supplied < 1e-6 ? supplied.toFixed(8) : String(supplied);
+      if (typeof supplied === 'number' && Number(raw) !== supplied) throw new Error('校正金额最多八位小数');
       const value = Number(raw);
       if (!/^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/.test(raw) || !Number.isFinite(value) || !Number.isSafeInteger(Math.round(value * 1e8))) throw new Error('校正金额须为非负数字，最多八位小数');
       values[key] = value;
       const [whole, decimal = ''] = raw.split('.');
       fixed[key] = BigInt(whole) * BigInt(MONEY_SCALE) + BigInt(decimal.padEnd(8, '0'));
+      // A large value can be within the safe integer range in minor units
+      // but still lose one such unit when serialized as a decimal Number.
+      if (units(value) !== fixed[key]) throw new Error('校正金额无法精确保存到八位小数');
     }
-    const amount = money(fixed.opening + fixed.credits - fixed.otherDebits - fixed.last);
+    const total = fixed.opening + fixed.credits - fixed.otherDebits - fixed.last;
+    if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('校正总额超出八位小数安全范围');
+    const amount = money(total);
     if (amount < 0) throw new Error('校正结果为负，请核对充值与其他扣款');
+    if (units(amount) !== total) throw new Error('校正总额无法精确保存到八位小数');
     const date = input?.date || dayKey(now);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error('校正日期无效');
-    if (date === led.date) led.observed = amount;
-    else led.history[date] = { total: amount, since: now, source: 'balance-corrected' };
+    if (date === led.date) {
+      led.observed = amount;
+      led.firstObservation ??= now;
+      // A balance correction has no corresponding cumulative totalUsed. A
+      // provider reporting that meter must establish its own next baseline.
+      const meterKey = led.lastObservation?.meterKey;
+      led.lastObservation = { balance: values.last, used: null, at: now, ...(meterKey ? { meterKey } : {}) };
+    } else {
+      led.history[date] = { total: amount, since: now, source: 'balance-corrected' };
+    }
     led.correctionLog = [...(led.correctionLog || []), { date, ...values, amount, at: now, revision: revision + 1 }].slice(-50);
     this.save(scope, led);
+    if (date === led.date) this.lastSeen.set(scope, led.lastObservation);
     return { ok: true, date, amount, revision: led.revision, source: 'balance-corrected' };
   }
   sameEvent(existing, event) {

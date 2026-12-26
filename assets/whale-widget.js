@@ -70,7 +70,7 @@ import { createAssetClient } from '/features/widget/asset-client.js';
 import { createResourceManager } from '/features/widget/resource-manager.js';
 import { createBubbleEditorView, bubbleDropShadow } from '/features/widget/bubble-editor-view.js';
 import { createBubbleEditorController } from '/features/widget/bubble-editor-controller.js';
-import { createReminderEditor } from '/features/widget/reminder-editor.js';
+import { createReminderEditor, createStoredReminderOpener } from '/features/widget/reminder-editor.js';
 import { createItemEditor } from '/features/widget/item-editor.js';
 import { loadBubbleEditorDraft, saveBubbleEditorDraft } from '/features/widget/bubble-editor-model.js';
 import { snapBounds as calculateSnapBounds, snapZones as calculateSnapZones, artCenterAt, restoreAnchor, clampToViewport, settlePosition } from '/features/widget/anchors.js';
@@ -305,7 +305,6 @@ import {
       getPanel: function () { return usagePanel; }, getMain: function () { return usageMainEl; },
       fill: function (d) { fillUsagePanel(d); }, getState: function () { return state; },
       refreshBalance: function (manual) { refresh(manual); },
-      getTodayKey: function () { return usageTodayKeyStr(); },
       getRecordsView: function () { return usageRecordsView; }
     });
     var loadUsageSettings = usagePanelApi.load;
@@ -381,7 +380,7 @@ import {
       document: document, WhaleMoney: WhaleMoney,
       getCurrency: function () { return state.currency || 'USD'; },
       getMain: function () { return usageMainEl; }, getPanel: function () { return usagePanel; },
-      openRecords: openUsageRecordsWindow, dismissLedgerWarning: dismissLedgerWarning
+      openRecords: openUsageRecordsWindow, reconcile: usageReconcileEditor, dismissLedgerWarning: dismissLedgerWarning
     });
     var whaleCurrencySymbol = usageOverviewView.currencySymbol;
     var usageMoney = usageOverviewView.money;
@@ -513,6 +512,7 @@ import {
       usageTurnCostDefaultLines: usageTurnCostDefaultLines, usageWaitDefaultLines: usageWaitDefaultLines,
       usageRemindDefaultLines: usageRemindDefaultLines, usageAlertModsResolved: usageAlertModsResolved
     });
+    var openStoredReminder = createStoredReminderOpener({ settings: settingsClient, open: usageAlertBudgetEditor, window: window });
     var bubbleMoreListEl = null;
     var bubbleFirstChipEl = null;
     function bubbleDefaultQueue(subscriptionMode) {
@@ -2382,17 +2382,6 @@ import {
       saveConfig();
       if (!bubbleOn) hideCostBubble();
     }
-    function setTurnCostOn(v) {
-      turnCostOn = !!v;
-      saveConfig();
-      if (!turnCostOn) hideCostBubble();
-    }
-    function setTurnCostClose(v) {
-      if (!turnCostOn) return;
-      var n = Math.max(0, Math.round(Number(v) || 0));
-      turnCostCloseMs = n * 1000;
-      saveConfig();
-    }
     function applyMenuBtnHideUI() {
       try {
         menuBtn.classList.toggle('dshwv-menu-btn-hidden', menuBtnHide);
@@ -2597,7 +2586,7 @@ import {
       if (editor === 'bubble') { openBubbleEditor(); return; }
       if (editor === 'reminder') {
         var kind = ['turnCost', 'alert', 'budget', 'question', 'approval'].includes(args.kind) ? args.kind : 'alert';
-        usageAlertBudgetEditor(kind, function () {});
+        openStoredReminder(kind).catch(assetFailure);
         return;
       }
       if (editor === 'api-model') {
@@ -2926,14 +2915,7 @@ import {
       sound.reload({ usage: settings });
       if (!turnCostOn) hideCostBubble();
     }
-    window.addEventListener('whale-edit-turn-cost', function () {
-      usageAlertBudgetEditor('turnCost', function (o) {
-        var settings = usagePanelApi.getUsageSet() || ({}); settings.turnCost = { lines: o.lines };
-        usagePanelApi.setUsageSet(settings);
-        setTurnCostOn(o.on); setTurnCostClose(o.ttlSec);
-        usagePanelApi.save({ turnCost: settings.turnCost });
-      });
-    });
+    window.addEventListener('whale-edit-turn-cost', function () { openStoredReminder('turnCost').catch(assetFailure); });
     var waitNotice = createWaitNotice({
       windowRef: window, request: requestJson, sound: sound, runtimeFeed: runtimeFeed,
       bubble: { showWait: function (detail) { return showWaitBubble(detail || {}); }, hideWait: function (id) { hideWaitBubble(false, id); } }

@@ -93,7 +93,7 @@ function registerIpcHandlers({ ipcMain, host }) {
   // The widget may write the same key/value domains it already changed through
   // the HTTP route; API credentials and the settings-only domains stay with the
   // settings window.
-  const WIDGET_DOMAINS = new Set(['size', 'usage', 'completion', 'ui', 'displayMode']);
+  const WIDGET_DOMAINS = new Set(['size', 'usage', 'completion', 'reminder', 'ui', 'displayMode']);
   const settingsAllowed = (event, domain) => {
     const role = roleOf(event);
     if (!fromRole(event, role)) return false;

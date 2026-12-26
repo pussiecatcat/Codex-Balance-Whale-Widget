@@ -117,14 +117,30 @@ const pages = { renderPage, toPatch, readValue, editorFor, defaultFor };
 
   const DOMAINS_BY_PAGE = pageId => [...new Set(catalog.forPage(pageId).map(field => field.domain))];
 
+  // The widget can commit a reminder while another page has a pending edit.
+  // Keep the version the user actually edited until that draft is resolved.
+  function pendingEdit(domain, key) {
+    return Object.values(state.drafts).some(draft =>
+      Object.hasOwn(draft[domain] || {}, key) ||
+      (Object.hasOwn(draft, '__combo') &&
+        ((domain === 'size' && key === 'turnCostOn') || (domain === 'usage' && key === 'taskEnd'))));
+  }
+
+  function updateBaseline(domain, values) {
+    const previous = state.baseline[domain] || {};
+    const next = clone(values);
+    for (const key of Object.keys(previous)) {
+      if (pendingEdit(domain, key)) next[key] = previous[key];
+    }
+    state.baseline[domain] = next;
+  }
+
   async function loadPage(pageId) {
     const domains = DOMAINS_BY_PAGE(pageId);
     const result = await bridge.readSettings(domains);
     if (!result.ok) throw new Error(result.error || '读取设置失败');
     state.values = { ...state.values, ...result.values };
-    // 只刷新基线，不动任何一页的草稿：切走再回来时用户的修改还在。
-    // 合并而不是整体替换，否则 anyPageDirty() 会把别的页的草稿判错。
-    state.baseline = { ...state.baseline, ...clone(result.values) };
+    for (const [domain, values] of Object.entries(result.values)) updateBaseline(domain, values);
     if (pageId === 'api') {
       try {
         const info = await requestJson('/api/config');
@@ -199,15 +215,15 @@ const pages = { renderPage, toPatch, readValue, editorFor, defaultFor };
         if (!result.ok && result.conflicts) { showConflicts(result.conflicts, domain); return; }
         if (!result.ok) { showNotice(result.error || '保存失败'); return; }
         state.values[domain] = result.values;
-        state.baseline[domain] = clone(result.values);
         delete state.draft[domain];
+        updateBaseline(domain, result.values);
       }
       if (Object.hasOwn(state.draft, '__combo')) {
         const value = state.draft.__combo;
         // 完成提醒和其他域走同一套冲突流程，「保留我的」时会带 force 重试。
         const result = await bridge.writeSettings({ domain: 'completion',
           changes: { turnCostOn: value !== 'off', on: value === 'both' },
-          base: { turnCostOn: state.values.size?.turnCostOn, on: state.values.usage?.taskEnd?.on },
+          base: { turnCostOn: state.baseline.size?.turnCostOn, on: state.baseline.usage?.taskEnd?.on },
           force });
         if (!result.ok && result.conflicts) { showConflicts(result.conflicts, 'completion'); return; }
         if (!result.ok) { showNotice(result.error || '保存失败'); return; }
@@ -232,6 +248,8 @@ const pages = { renderPage, toPatch, readValue, editorFor, defaultFor };
 
   function revert() {
     state.draft = {};
+    for (const [domain, values] of Object.entries(state.values)) updateBaseline(domain, values);
+    hideConflicts();
     render();
     void syncSizePreview();
   }
@@ -672,7 +690,7 @@ const pages = { renderPage, toPatch, readValue, editorFor, defaultFor };
     state.values[change.domain] = change.values;
     const keys = Array.isArray(change.keys) ? change.keys : [];
     for (const key of keys) {
-      const edited = Object.values(state.drafts).some(draft => Object.hasOwn(draft[change.domain] || {}, key));
+      const edited = pendingEdit(change.domain, key);
       if (state.baseline[change.domain] && !edited) state.baseline[change.domain][key] = change.values[key];
     }
     // 当前页有字段被别的入口改了、又没有草稿时重绘，避免继续显示旧值。

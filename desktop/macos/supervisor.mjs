@@ -83,6 +83,7 @@ async function stopStaleRuntime() {
 function standalone() { return readJson(configFile, {}).mode === 'standalone'; }
 
 const config = readJson(configFile, {});
+const buildVersion = readJson(path.join(scriptRoot, '.codex-plugin', 'plugin.json'), {}).version;
 if (config.platform !== 'darwin' || !['follow-codex', 'standalone'].includes(config.mode) || config.enabled !== true) {
   process.stderr.write('macOS follow configuration is missing, disabled or invalid. Run scripts/install-macos.mjs first.\n');
   process.exit(1);
@@ -228,9 +229,14 @@ async function stopChild() {
 async function handleHostState(state) {
   hostState = state;
   hostState.serial = ++sequence;
+  const mode = standalone() ? 'standalone' : 'follow-codex';
+  const idle = !child && !hostState.hostAlive && mode === 'follow-codex' &&
+    readJson(configFile, {}).enabled === true && !readJson(pauseFile, {}).pauseAll;
   writeJson(followStateFile, {
+    supervisorPid: process.pid, buildVersion,
+    reason: idle ? 'waiting-for-host' : undefined,
     childPid: child?.pid || null,
-    state: hostState,
+    state: { ...hostState, mode },
     native: { enabled: false, mode: 'CGWindowList polling' },
     at: new Date().toISOString(),
   });

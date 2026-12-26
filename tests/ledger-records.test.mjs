@@ -54,7 +54,7 @@ test('legacy token-only root rows move to the identity ledger once and money sta
   ledger.append(legacy, { id: 'priced', ts: now - 900, tokens: 80, source: 'configured-pricing-estimate', cost: 1.5, costState: 'estimated' });
   ledger.append(legacy, { id: 'child', ts: now - 800, tokens: 10, isSubagent: true, source: 'subagent-token-only', cost: null });
   const before = fs.readFileSync(ledger.file(legacy), 'utf8');
-  assert.equal(ledger.migrateLegacyTokenHistory(identity, now), 1);
+  assert.equal(ledger.migrateLegacyTokenHistory(identity, now, legacy), 1);
   const migrated = ledger.find(identity, { id: 'root' });
   assert.equal(migrated.tokens, 120);
   assert.equal(migrated.cost, null);
@@ -62,7 +62,7 @@ test('legacy token-only root rows move to the identity ledger once and money sta
   assert.equal(migrated.migratedFrom, legacy);
   assert.equal(ledger.find(identity, { id: 'priced' }), null);
   assert.equal(ledger.find(identity, { id: 'child' }), null);
-  assert.equal(ledger.migrateLegacyTokenHistory(identity, now), 0, 'a second launch must not duplicate rows');
+  assert.equal(ledger.migrateLegacyTokenHistory(identity, now, legacy), 0, 'a second import must not duplicate rows');
   assert.equal(fs.readFileSync(ledger.file(legacy), 'utf8'), before, 'the old ledger is only read');
 });
 
