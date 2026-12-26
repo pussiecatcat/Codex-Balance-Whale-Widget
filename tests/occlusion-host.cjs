@@ -20,7 +20,6 @@ const control = net.createServer(socket => {
     try {
       const request = JSON.parse(line);
       if (request.command === 'snapshot') send({ id: request.id, ...metrics, focused: window.isFocused(), visible: window.isVisible() });
-      if (request.command === 'bounds') send({ id: request.id, bounds: screen.dipToScreenRect(null, window.getContentBounds()) });
       if (request.command === 'focus') { window.focus(); send({ id: request.id, ok: true }); }
       if (request.command === 'type') {
         window.webContents.debugger.attach('1.3');
@@ -44,7 +43,15 @@ const listening = new Promise((resolve, reject) => { control.once('error', rejec
 ipcMain.on('fixture-paint', (_event, value) => { metrics = { ...value, reportedAt: Date.now() }; });
 app.whenReady().then(async () => {
   const area = screen.getPrimaryDisplay().workArea;
-  window = new BrowserWindow({ x: area.x + 30, y: area.y + 30, width: Math.min(1060, area.width - 60), height: Math.min(760, area.height - 60), frame: false, show: false, title: '挂件渲染回归测试（自动关闭）', backgroundColor: '#e7f0f5', webPreferences: { nodeIntegration: true, contextIsolation: false } });
+  // Keep the real input and the companion clear of desktop edge overlays.
+  // native-click.py must still verify ownership at the physical hit point.
+  const width = Math.min(1060, area.width - 60), height = Math.min(760, area.height - 60);
+  window = new BrowserWindow({
+    x: area.x + Math.floor((area.width - width) / 2),
+    y: area.y + Math.floor((area.height - height) / 2),
+    width, height, frame: false, show: false, title: '挂件渲染回归测试（自动关闭）',
+    backgroundColor: '#e7f0f5', webPreferences: { nodeIntegration: true, contextIsolation: false },
+  });
   window.webContents.on('render-process-gone', (_event, details) => process.stderr.write(JSON.stringify({ renderer: details }) + '\n'));
   window.webContents.on('did-fail-load', (_event, code, description) => process.stderr.write(JSON.stringify({ loadFailed: code, description }) + '\n'));
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -63,9 +70,10 @@ app.whenReady().then(async () => {
   protocol.handle('whale-fixture', () => new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
   await window.loadURL('whale-fixture://host/');
   window.webContents.on('will-navigate', event => event.preventDefault());
+  window.setTitle('挂件渲染回归测试（自动关闭）');
   window.show(); window.setAlwaysOnTop(true); window.moveTop(); window.focus();
   await listening;
-  reply({ ready: true, pid: process.pid, controlPipe, handle: window.getNativeWindowHandle().readBigUInt64LE().toString(), bounds: screen.dipToScreenRect(null, window.getContentBounds()), defaultBackgroundThrottling: window.webContents.getLastWebPreferences().backgroundThrottling !== false, occlusionSwitches: { enabled: app.commandLine.getSwitchValue('enable-features'), disabled: app.commandLine.getSwitchValue('disable-features'), disableBackgrounding: app.commandLine.hasSwitch('disable-backgrounding-occluded-windows') } });
+  reply({ ready: true, title: window.getTitle(), pid: process.pid, controlPipe, handle: window.getNativeWindowHandle().readBigUInt64LE().toString(), defaultBackgroundThrottling: window.webContents.getLastWebPreferences().backgroundThrottling !== false, occlusionSwitches: { enabled: app.commandLine.getSwitchValue('enable-features'), disabled: app.commandLine.getSwitchValue('disable-features'), disableBackgrounding: app.commandLine.hasSwitch('disable-backgrounding-occluded-windows') } });
 }).catch(error => { reply({ startupError: String(error.message).slice(0, 250) }); app.exit(1); });
 app.on('will-quit', () => control.close());
 app.on('window-all-closed', () => app.quit());

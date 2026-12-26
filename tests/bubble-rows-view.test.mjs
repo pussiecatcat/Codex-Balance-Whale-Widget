@@ -30,7 +30,7 @@ function fixture({ building = true, rootWidth = 1026, hostWidth = 408 } = {}) {
   host.clientWidth = hostWidth;
   const container = element();
   container.parentNode = host;
-  const calls = { snapshots: [], cleared: [], targets: [] };
+  const calls = { snapshots: [], cleared: [], targets: [], fitted: [] };
   const scene = { building, switching: false };
   const view = createBubbleRowsView({
     document: { createElement(tag) { const node = element(tag); created.push(node); return node; } },
@@ -46,6 +46,7 @@ function fixture({ building = true, rootWidth = 1026, hostWidth = 408 } = {}) {
     getVisuals: () => visuals,
     getRoot: () => root,
     getBubbleBox: () => element(),
+    fitFrameToBubble: frame => calls.fitted.push(frame),
   });
   return { view, visuals, target, root, host, container, created, calls, scene };
 }
@@ -99,6 +100,9 @@ test('preview scales the bubble unit with the width it settled on', () => {
   // 408 * 560 / 1026 rounded, plus the 5px top crop.
   assert.equal(pop.style.height, '228px');
   assert.equal(pop.style.overflow, 'hidden');
+  assert.equal(fx.calls.fitted.length, 1);
+  assert.equal(fx.calls.fitted[0].className, 'dshwv-frame');
+  assert.ok(fx.created.includes(fx.calls.fitted[0]));
 });
 
 test('preview does nothing without a container', () => {

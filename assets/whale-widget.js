@@ -49,6 +49,7 @@ import { createBubblePreviewView } from '/features/widget/bubble-preview-view.js
 import { createGifRoleDialog } from '/features/widget/gif-role-dialog.js';
 import { createMenuControls } from '/features/widget/menu-controls.js';
 import { createBubbleContent } from '/features/widget/bubble-content.js';
+import { createLedgerFx } from '/features/widget/ledger-fx.js';
 import { createUsageNavigation } from '/features/widget/usage-navigation.js';
 import { createMenuLayout } from '/features/widget/menu-layout.js';
 import { LABELS } from '/shared/labels.js';
@@ -366,10 +367,11 @@ import {
     menuBox.appendChild(menuNavigation);
     menuBox.appendChild(menuFooter);
     var usageMainEl = null;
+    var ledgerFx = createLedgerFx({ document, window, money: WhaleMoney, toast: window.whaleToast, scope: uiScope });
     var usageNavigation = createUsageNavigation({
       window: window, menuBox: menuBox, menuRootView: menuRootView,
       usageArea: usageArea, usagePanel: usagePanel, usageRecBtn: usageRecBtn,
-      renderUsagePanel: renderUsagePanel
+      renderUsagePanel: renderUsagePanel, onClose: ledgerFx.hide
     });
     var toggleUsagePanel = usageNavigation.toggle;
     var closeUsagePanel = usageNavigation.close;
@@ -399,6 +401,7 @@ import {
     }
     function buildUsageSubShell() {
       usageMainEl = usageShell.build(buildUsageModelArea);
+      usagePanel.appendChild(ledgerFx.row);
     }
     var usageModelsView = createUsageModelsView({
       document: document, window: window, WhaleMoney: WhaleMoney, apiModels: apiModels,
@@ -2158,6 +2161,7 @@ import {
     });
     var bubbleTplHelpToggle = bubbleTemplateHelp.toggle;
     var bubbleRowsView = createBubbleRowsView({
+      fitFrameToBubble: WhaleRendering.fitFrameToBubble,
       document: document, window: window, WhaleMoney: WhaleMoney,
       bubbleSnapshot: bubbleSnapshot, bubbleModuleFontU: bubbleModuleFontU,
       bubbleRowsOf: bubbleRowsOf, bubbleIsImgMod: bubbleIsImgMod,
@@ -2476,7 +2480,7 @@ import {
         if (menuOpen) positionMenu();
       });
     }).observe(menuBox);
-    var menuIdle = createMenuIdleClose({ document: document, scope: uiScope, regions: function () { return [menuBox, rolePanel, audioGroupPanel]; },
+    var menuIdle = createMenuIdleClose({ document: document, scope: uiScope, regions: function () { return [menuBox, rolePanel, audioGroupPanel, ledgerFx.note]; },
       getDelay: function () { return menuIdleCloseMs; }, isOpen: function () { return menuOpen; }, close: function () { closeMenu(); } });
     function toggleMenu() {
       menuOpen = !menuOpen;
@@ -2504,7 +2508,7 @@ import {
     var settingsApplyEpoch = 0;
     try { window.whaleDesktop.onSettingsChanged(function (change) {
       if (change && change.domain === 'bubble') { loadBubbleCfg(); return; }
-      if (change && change.domain === 'apiModels') { try { apiModels.load(true).catch(function () {}); } catch (err) { /* a failed reload keeps the previous list */ } return; }
+      if (change && change.domain === 'apiModels') { try { apiModels.invalidate(); apiModels.load(true).catch(function () {}); } catch (err) { /* a failed reload keeps the previous list */ } return; }
       if (change && change.domain === 'media') {
         try { if (change.kind === 'roles') loadRoles(); else if (change.kind === 'audio') loadAudio(); } catch (err) { /* a failed reload keeps the previous lists */ }
         return;

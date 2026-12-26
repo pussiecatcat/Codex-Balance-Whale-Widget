@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { waitForFixture } from './fixture-readiness.mjs';
 const { BrowserWindow } = createRequire(import.meta.url)('electron');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -23,7 +25,14 @@ export async function verifySurfaceLifecycle({ app, window, screen, setHost, set
     assert.equal(process.platform, 'win32', 'native region regression requires Windows');
     assert.ok(process.env.WHALE_TEST_PYTHON, 'set WHALE_TEST_PYTHON to Python with Pillow');
     const area = screen.getPrimaryDisplay().workArea;
-    const dip = { x: area.x + 30, y: area.y + 30, width: 700, height: 550 };
+    // Stay clear of edge toolbars and notification popups. The native probe
+    // still rejects every capture with an overlapping foreign window.
+    const width = 700, height = 550;
+    const dip = {
+      x: area.x + Math.max(0, Math.floor((area.width - width) / 2)),
+      y: area.y + Math.max(0, Math.floor((area.height - height) / 2)),
+      width, height,
+    };
     await setHost({ hostAlive: true, hostPid: 123456, window: '0', visible: true, attached: true, bounds: screen.dipToScreenRect(null, dip) });
     await wait("document.querySelector('.dshwv-img')?.naturalWidth > 0 && window.__whaleRenderTest?.status().balance === 12.3456 && !__whaleRenderTest.status().busy", 'fixture ready');
     await delay(1800);
@@ -34,8 +43,16 @@ export async function verifySurfaceLifecycle({ app, window, screen, setHost, set
     // makes no claim about production stacking or intermittent visibility.
     backdrop = new BrowserWindow({ ...window.getBounds(), frame: false, thickFrame: false, resizable: false, roundedCorners: false, hasShadow: false, show: false, backgroundColor: '#253953', webPreferences: { sandbox: true } });
     await backdrop.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<body style="margin:0;background:#253953"></body>'));
+    const title = 'Whale isolated surface audit';
+    backdrop.setTitle(title);
+    window.setParentWindow(backdrop);
+    backdrop.show();
+    window.showInactive();
+    // Establish ownership before stacking the temporary fixture. On Windows
+    // reparenting can demote an already-topmost owner together with its child.
     backdrop.setAlwaysOnTop(true);
-    window.setParentWindow(backdrop); backdrop.show(); window.setAlwaysOnTop(true); window.showInactive(); window.moveTop();
+    window.setAlwaysOnTop(true);
+    backdrop.focus();
     await delay(250);
     report.windows = { widget: window.getBounds(), backdrop: backdrop.getBounds(), backdropVisible: backdrop.isVisible(), background: await backdrop.webContents.executeJavaScript('getComputedStyle(document.body).backgroundColor') };
     let seq = 0;
@@ -58,6 +75,43 @@ export async function verifySurfaceLifecycle({ app, window, screen, setHost, set
       assert.equal(result.error, undefined); assert.ok(result.kind > 0, 'actual Windows HRGN must exist');
       return result;
     };
+    report.preflight = [];
+    report.preflightMs = 0;
+    const prepareSurface = async phase => {
+      let clearSince = null, prepared = false;
+      // Opening a menu asks Electron for keyboard focus. Establish the
+      // fixture's focus before measuring pointer paths, not partway through.
+      if (phase.startsWith('menu-')) {
+        window.focus();
+        await delay(250);
+      }
+      report.preflightMs += await waitForFixture(output, title, async () => {
+        const state = await probe({ checkOcclusion: true });
+        const info = {
+          phase, clear: state.unobscured, active: state.active,
+          backdropTopmost: state.backdropTopmost, widgetTopmost: state.widgetTopmost,
+          obstacle: state.occlusion.class, obstacleBounds: state.occlusion.rect,
+          disjointRegions: state.occlusion.disjointRegions, cloaked: state.occlusion.cloaked,
+          obstacleTopmost: state.occlusion.topmost, gridOwned: state.occlusion.gridOwned,
+          widgetAbove: state.occlusion.widgetAbove,
+        };
+        if (JSON.stringify(report.preflight.at(-1)) !== JSON.stringify(info)) report.preflight.push(info);
+        if (!state.unobscured && (!state.backdropTopmost || state.occlusion.widgetAbove === false) && !prepared) {
+          prepared = true;
+          const setup = await promisify(execFile)(process.env.WHALE_TEST_PYTHON, [
+            fileURLToPath(new URL('./fixture-owner.py', import.meta.url)), '--prepare-surface',
+            window.getNativeWindowHandle().readBigUInt64LE().toString(), String(process.pid),
+            backdrop.getNativeWindowHandle().readBigUInt64LE().toString(), String(process.pid),
+          ], { windowsHide: true, timeout: 4000 });
+          (report.stackSetup ??= {})[phase] = JSON.parse(setup.stdout);
+        }
+        // A one-frame gap while switching apps is not a valid baseline.
+        if (!state.unobscured) clearSince = null;
+        else clearSince ??= Date.now();
+        return clearSince !== null && Date.now() - clearSince >= 1000;
+      }, Math.max(0, 30000 - report.preflightMs));
+    };
+    await prepareSurface('bubble');
     const scale = await ev('devicePixelRatio');
     const bubble = await ev("document.querySelector('.dshwv-pop').getBoundingClientRect().toJSON()");
     const points = [[bubble.left + 2,bubble.top + 2],[bubble.right - 2,bubble.top + 2],[bubble.left + 2,bubble.bottom - 2],[bubble.right - 2,bubble.bottom - 2],[(bubble.left+bubble.right)/2,(bubble.top+bubble.bottom)/2]].map(p => p.map(v => Math.round(v * scale)));
@@ -120,6 +174,7 @@ export async function verifySurfaceLifecycle({ app, window, screen, setHost, set
       window.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...p}); await delay(180);
     };
     for (const speed of ['slow','fast']) {
+      await prepareSurface('menu-' + speed);
       await move({x:5,y:500},400);
       const menuGeometry=await getMenuGeometry(); assert.ok(menuGeometry.pet&&menuGeometry.gap);
       await move(menuGeometry.pet,250);

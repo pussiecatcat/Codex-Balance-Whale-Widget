@@ -1,7 +1,7 @@
 // Sliding menu navigation owns its timers and open state.
 export function createUsageNavigation(deps) {
   const { window, menuBox, menuRootView, usageArea, usagePanel, usageRecBtn,
-    renderUsagePanel } = deps;
+    renderUsagePanel, onClose = () => {} } = deps;
     var usagePanelOpen = false;
     var usageRefreshTimer = null;
     function toggleUsagePanel() {
@@ -30,9 +30,11 @@ export function createUsageNavigation(deps) {
       var w0 = 300;
       var h0 = 360;
       try {
-        var mb = menuBox.getBoundingClientRect();
-        if (mb.width > 0) w0 = Math.round(mb.width);
-        if (mb.height > 0) h0 = Math.round(mb.height);
+        // The opening scale transition changes the painted rectangle every
+        // frame. Lock the border box in layout pixels, before its transform.
+        var menuWidth = menuBox.offsetWidth, menuHeight = menuBox.offsetHeight;
+        if (menuWidth > 0) w0 = menuWidth;
+        if (menuHeight > 0) h0 = menuHeight;
       } catch (err) {}
       menuBox.classList.add('dshwv-ledger-open');
       menuBox.style.width = w0 + 'px';
@@ -96,6 +98,7 @@ export function createUsageNavigation(deps) {
       }, 10000);
     }
     function hideUsageSub() {
+      onClose();
       if (usageRefreshTimer) {
         clearInterval(usageRefreshTimer);
         usageRefreshTimer = null;

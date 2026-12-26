@@ -7,6 +7,7 @@ import readline from 'node:readline';
 import net from 'node:net';
 import { once } from 'node:events';
 import { ROOT } from '../runtime/paths.mjs';
+import { waitForFixture } from './fixture-readiness.mjs';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir, setHost, setTestCursor, host, renderInfo }) {
@@ -31,8 +32,10 @@ export async function verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint,
     responses.set(serial, value => { clearTimeout(timeout); resolve(value); });
     control.write(JSON.stringify({ id: serial, command }) + '\n');
   });
-  const probe = async (handle = window.getNativeWindowHandle().readBigUInt64LE().toString()) => {
-    const result = await promisify(execFile)(process.env.WHALE_TEST_PYTHON || 'python', [path.join(ROOT, 'tests', 'window-probe.py'), handle], { windowsHide: true, timeout: 10000 });
+  const probe = async (handle = window.getNativeWindowHandle().readBigUInt64LE().toString(), point) => {
+    const args = [path.join(ROOT, 'tests', 'window-probe.py'), handle];
+    if (point) args.push(String(Math.round(point.x)), String(Math.round(point.y)));
+    const result = await promisify(execFile)(process.env.WHALE_TEST_PYTHON || 'python', args, { windowsHide: true, timeout: 10000 });
     return JSON.parse(result.stdout);
   };
   const attach = async (owner = '0', ownerPid = 0) => promisify(execFile)(process.env.WHALE_TEST_PYTHON || 'python', [path.join(ROOT, 'tests', 'fixture-owner.py'), window.getNativeWindowHandle().readBigUInt64LE().toString(), String(process.pid), owner, String(ownerPid)], { windowsHide: true, timeout: 10000 });
@@ -45,9 +48,28 @@ export async function verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint,
     assert.ok(frames >= 20 && maxGap < 300 && result.reportAgeMs < 300, label + ': host keeps painting without another click: ' + JSON.stringify(result));
     assert.equal(after.hidden, false);
   }
-  let cover;
+  let cover, tracker;
   try {
     const fixture = await ready; clearTimeout(timer); details.host = fixture;
+    // Read the physical client area the same way as WindowApi.cs. Reusing
+    // one helper keeps interpreter starts out of the resize latency budget.
+    tracker = spawn(process.env.WHALE_TEST_PYTHON || 'python', [
+      '-u', path.join(ROOT, 'tests', 'window-probe.py'), '--client-stream', fixture.handle, String(fixture.pid),
+    ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const lines = readline.createInterface({ input: tracker.stdout })[Symbol.asyncIterator]();
+    let trackerError = '';
+    tracker.stderr.on('data', data => { trackerError = (trackerError + data).slice(-500); });
+    const failed = error => { trackerError = error.message; };
+    tracker.on('error', failed);
+    tracker.stdin.on('error', failed);
+    const clientBounds = async () => {
+      if (trackerError) throw new Error(trackerError);
+      tracker.stdin.write('bounds\n');
+      const { value, done } = await lines.next();
+      if (done) throw new Error('Client bounds probe stopped: ' + trackerError);
+      return JSON.parse(value);
+    };
+    fixture.bounds = await clientBounds();
     control = net.createConnection(fixture.controlPipe); await once(control, 'connect');
     readline.createInterface({ input: control }).on('line', line => {
       const value = JSON.parse(line);
@@ -59,11 +81,31 @@ export async function verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint,
     if (process.env.WHALE_NATIVE_FOLLOW_ONLY !== '1') {
     await ev("window.__whaleRenderTest.close(); window.__whaleRenderTest.scale(1.2); window.__whaleRenderTest.place(120,80,false)");
     await delay(650); await request('focus');
-    await continuous('beforeClick');
     const { screen } = await import('electron');
     const hostInput = (await request('snapshot')).inputRect;
     const hostDip = screen.screenToDipRect(null, fixture.bounds);
     const hostPoint = screen.dipToScreenPoint({ x: hostDip.x + hostInput.left + 12, y: hostDip.y + hostInput.top + hostInput.height / 2 });
+    const waitForHostInput = () => {
+      let prepared = false;
+      return waitForFixture(output, fixture.title, async () => {
+        const target = await probe(fixture.handle, hostPoint);
+        assert.equal(target.pid, fixture.pid, 'independent host must still own its HWND');
+        if (target.visible && target.ownsPoint) return true;
+        if (!prepared) {
+          prepared = true;
+          // Attaching an owner or opening the keyboard menu can demote this
+          // test pair. Prepare it once, before input or frame measurements.
+          await promisify(execFile)(process.env.WHALE_TEST_PYTHON || 'python', [
+            path.join(ROOT, 'tests', 'fixture-owner.py'), '--prepare-host',
+            window.getNativeWindowHandle().readBigUInt64LE().toString(), String(process.pid),
+            fixture.handle, String(fixture.pid),
+          ], { windowsHide: true, timeout: 4000 });
+        }
+        return false;
+      });
+    };
+    details.preflightMs = await waitForHostInput();
+    await continuous('beforeClick');
     if(process.env.WHALE_CURSOR_ROUTING_TEST==='1'){
       setTestCursor(null);
       const sample=async()=>{
@@ -133,6 +175,9 @@ export async function verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint,
     details.hostInputClicks = [];
     for (let attempt = 0; attempt < 3; attempt++) {
       await request('focus'); await delay(160);
+      // The independent input test starts after the cover measurements.
+      // A foreign window may have become active while the cover was up.
+      if (attempt === 0) details.inputPreflightMs = await waitForHostInput();
       const click = await promisify(execFile)(process.env.WHALE_TEST_PYTHON || 'python', [path.join(ROOT, 'tests', 'native-click.py'), fixture.handle, String(fixture.pid), String(Math.round(hostPoint.x)), String(Math.round(hostPoint.y))], { windowsHide: true, timeout: 10000 });
       const snapshot = await request('snapshot');
       details.hostInputClicks.push({ attempt: attempt + 1, native: JSON.parse(click.stdout), active: snapshot.active, lastPointer: snapshot.lastPointer });
@@ -151,20 +196,28 @@ export async function verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint,
       // Keep delivering deliberately stale geometry during real native moves.
       // It must be ignored while the native message pump owns the bounds.
       const stale = setInterval(() => setHost(nativeHost), 40);
-      let serial = 0, sizing = false;
+      let serial = 0, sizing = false, finished = false;
       details.sizeTrace = [];
       const sizes = setInterval(async () => {
         if (sizing) return; sizing = true;
-        try { const latest = await request('bounds'); await setHost({ ...nativeHost, bounds: latest.bounds, serial: ++serial }); details.sizeTrace.push({ serial, requested: latest.bounds, actual: window.getBounds() }); } catch (error) { details.sizeTrace.push({ error: error.message }); } finally { sizing = false; }
+        try {
+          const bounds = await clientBounds();
+          if (finished) return;
+          await setHost({ ...nativeHost, bounds, serial: ++serial });
+          details.sizeTrace.push({ serial, requested: bounds, actual: window.getBounds() });
+        } catch (error) { details.sizeTrace.push({ error: error.message }); }
+        finally { sizing = false; }
       }, 100);
       try {
         const follow = await promisify(execFile)(process.env.WHALE_TEST_POWERSHELL, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'tests', 'native-follow.ps1'),
           '-Overlay', window.getNativeWindowHandle().readBigUInt64LE().toString(), '-OverlayPid', String(process.pid), '-FixtureHost', fixture.handle, '-FixturePid', String(fixture.pid)], { windowsHide: true, timeout: 20000 });
         details.nativeFollow = JSON.parse(follow.stdout.replace(/^\uFEFF/, '').trim());
         assert.equal(details.nativeFollow.ok, true);
+        assert.ok(details.sizeTrace.some(entry => entry.requested?.width !== fixture.bounds.width && entry.requested?.width > 0), 'native resize reached the viewport');
+        assert.ok(details.sizeTrace.every(entry => !entry.error), 'client bounds probe stays available');
         fs.writeFileSync(path.join(output, 'native-follow.json'), JSON.stringify(details.nativeFollow, null, 2));
         checks.push('native follower moves and resizes through 72 positions without stealing focus or accepting stale IPC bounds');
-      } finally { clearInterval(stale); clearInterval(sizes); }
+      } finally { finished = true; clearInterval(stale); clearInterval(sizes); }
     }
     fs.writeFileSync(path.join(output, 'host-occlusion.json'), JSON.stringify({ ok: true, checks, details }, null, 2));
     return { checks };
@@ -174,7 +227,7 @@ export async function verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint,
     fs.writeFileSync(path.join(output, 'host-occlusion.json'), JSON.stringify({ ok: false, checks, details, error: error.stack }, null, 2));
     throw error;
   } finally {
-    clearTimeout(timer); cover?.destroy(); dispatcher.whale.provider.delay = 0;
+    clearTimeout(timer); tracker?.stdin.end(); cover?.destroy(); dispatcher.whale.provider.delay = 0;
     await attach().catch(() => {});
     await request('close').catch(() => {});
     control?.destroy();

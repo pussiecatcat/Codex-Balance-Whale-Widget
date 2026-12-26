@@ -14,7 +14,7 @@ export function bubbleFontFloor(level, module) {
 export function createBubbleRowsView(deps) {
   const { document, window, WhaleMoney, bubbleSnapshot, bubbleModuleFontU,
     bubbleRowsOf, bubbleIsImgMod, whaleMoneyTemplates, getBubbleTarget, getSceneController,
-    getVisuals, getRoot, getBubbleBox, apiModels = null } = deps;
+    getVisuals, getRoot, getBubbleBox, fitFrameToBubble, apiModels = null } = deps;
     function bubbleMarqueeDur() {
       return Math.round(1500 + Math.random() * 3000) + 'ms';
     }
@@ -246,6 +246,8 @@ export function createBubbleRowsView(deps) {
         if (!container) return;
         var root = getRoot();
         WhaleMoney.clearBindings(container);
+        WhaleQuota?.clearBindings(container);
+        apiModels?.clearBindings(container);
         container.innerHTML = '';
         var B = Math.max(120, root && (root.offsetWidth || root.getBoundingClientRect().width) || 300);
         var hostW = Math.max(120, container.parentNode && (container.parentNode.clientWidth || container.parentNode.getBoundingClientRect().width) || 408);
@@ -260,36 +262,29 @@ export function createBubbleRowsView(deps) {
         container.style.marginRight = Math.max(0, Math.round(halfGap) - shiftR) + 'px';
         var pop = document.createElement('div');
         pop.className = 'dshwv-minipop';
-        pop.style.aspectRatio = 'auto';
         var cropTop = Math.max(2, Math.round(W * 0.012));
         pop.style.height = Math.round(W * 560 / 1026) + cropTop + 'px';
         pop.style.overflow = 'hidden';
         var stage = document.createElement('div');
-        stage.style.position = 'absolute';
-        stage.style.left = '0';
+        stage.className = 'dshwv-mini-stage';
         stage.style.top = cropTop + 'px';
-        stage.style.width = '100%';
         stage.style.height = Math.round(W * 700 / 1026) + 'px';
         try {
           var svgEl = getBubbleBox().querySelector('svg');
           if (svgEl) stage.innerHTML = svgEl.outerHTML;
         } catch (err) {}
-        try {
-          var tailEls = stage.querySelectorAll('.dshwv-b1, .dshwv-b2');
-          for (var t1 = 0; t1 < tailEls.length; t1++) {
-            try {
-              tailEls[t1].style.display = 'none';
-            } catch (err) {}
-          }
-        } catch (err) {}
         var tb = document.createElement('div');
         tb.className = 'dshwv-text';
-        tb.style.opacity = '1';
-        tb.style.transition = 'none';
+        // Preview and live rows have the same layout and SVG inset. A
+        // separate frame keeps the scale independent of text centering.
+        var frame = document.createElement('div');
+        frame.className = 'dshwv-frame';
+        tb.appendChild(frame);
         stage.appendChild(tb);
         pop.appendChild(stage);
         container.appendChild(pop);
-        bubbleRowsTo(tb, mods || []);
+        bubbleRowsTo(frame, mods || []);
+        fitFrameToBubble(frame);
       } catch (err) {}
     }
   return { render: bubbleRenderModules, preview: bubblePreviewInto, rowsTo: bubbleRowsTo };

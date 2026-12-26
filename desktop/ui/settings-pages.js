@@ -222,15 +222,38 @@ import { completionMode, completionPatch } from './shared/sound-model.js';
       // 私密字段从不回显真实值：已配置时只提示，留空表示保留。
       const configured = context.configured?.[field.key] === true;
       input.value = field.private ? '' : (current ?? '');
-      input.placeholder = field.private
-        ? (configured ? '已配置（内容隐藏）；留空保持不变' : '留空保持默认；填写新值可修改')
-        : '';
-      input.addEventListener('change', () => {
-        const raw = input.value.trim();
-        if (field.private && raw === '') { input.value = ''; return; }
-        set(raw);
-      });
       row.append(input);
+      if (field.private) {
+        const clear = el('button', 'set-button');
+        clear.type = 'button';
+        clear.dataset.resetField = field.key;
+        const sync = () => {
+          const edited = context.isDirty(field);
+          const clearing = edited && context.currentValue(field) === '';
+          clear.hidden = !configured && !edited;
+          clear.textContent = edited ? '撤销' : '清除';
+          clear.setAttribute('aria-label', clear.textContent + field.label);
+          input.placeholder = clearing ? '保存后清除' : edited ? '待保存新值（内容隐藏）'
+            : configured ? '已配置（内容隐藏）；留空保持不变' : '留空保持默认；填写新值可修改';
+        };
+        input.addEventListener('change', () => {
+          const next = input.value.trim();
+          set(next || undefined);
+          if (!next) input.value = '';
+          sync();
+        });
+        clear.addEventListener('click', () => {
+          input.value = '';
+          // Empty string explicitly clears this key. Undefined removes
+          // the pending edit so other saves leave the stored value alone.
+          set(context.isDirty(field) ? undefined : '');
+          sync();
+        });
+        sync();
+        row.append(clear);
+      } else {
+        input.addEventListener('change', () => set(input.value.trim()));
+      }
       return row;
     }
 

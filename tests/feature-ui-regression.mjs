@@ -2,27 +2,32 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export async function verifyFeatureUI({window,ev,wait,dispatcher,output}) {
+export async function verifyFeatureUI({window,ev,wait,dispatcher,output,settingsDriver: settings}) {
   const checks=[];
   const screenshot=async name=>{await new Promise(resolve=>setTimeout(resolve,600));fs.writeFileSync(path.join(output,name+'.png'),(await window.webContents.capturePage()).toPNG());};
   const click=async selector=>ev(`document.querySelector(${JSON.stringify(selector)}).click()`);
   const field=async(name,value)=>ev(`(()=>{const input=document.querySelector('dialog.api-model-card [data-field="${name}"]');input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-  await ev("window.dispatchEvent(new Event('whale-open-settings'))");
-  await wait("document.querySelector('#settings-dialog').open",'API settings open');
-  await ev("document.querySelector('#api-models-panel').open=true");
-  await wait("document.querySelector('#api-models-root button.primary')",'API catalog ready');
-  await click('#api-models-root button.primary');
+  const card = "[...document.querySelectorAll('#set-providers .set-provider-card')].find(r=>r.querySelector('strong')?.textContent==='UI 模型测试')";
+  const openDetail = async () => {
+    await settings.open('providers');
+    await settings.wait(`!!${card}`, 'provider card loaded');
+    await settings.evaluate(`${card}.querySelector('button').click()`);
+    await wait("document.querySelector('dialog.api-model-detail-card')?.open", 'model details opened from settings');
+  };
+  await settings.open('providers');
+  await settings.evaluate("document.querySelector('#set-providers > button.primary').click()");
   await wait("document.querySelector('dialog.api-model-card')?.open",'model editor open');
   assert.equal(await ev("document.querySelector('dialog.api-model-card').matches(':modal')"),true);
   assert.equal(await ev("document.querySelector('dialog.api-model-card select[data-field=template]').options.length"),34);
   assert.equal(await ev("(()=>{const e=document.querySelector('dialog.api-model-card input[data-field=name]'),r=e.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===e;})()"),true);
-  await field('name','UI 模型测试');await field('inputPrice','2');await field('cachedPrice','1');await field('outputPrice','10');
+  await field('name','UI 模型测试');await field('inputPrice','2');await field('cachedInputPrice','1');await field('outputPrice','10');
   await click('dialog.api-model-card .primary');
-  await wait("!document.querySelector('dialog.api-model-card')&&document.querySelector('.api-model-meta strong')?.textContent==='UI 模型测试'",'saved model listed');
+  await wait("!document.querySelector('dialog.api-model-card')", 'model editor saved');
+  await settings.wait(`!!${card}`, 'saved model appears without reopening the settings page');
   let data=JSON.parse((await dispatcher.dispatch('/api/models')).body);
-  assert.equal(data.models.length,1);let model=data.models[0];assert.equal(model.prices.cached,1);
+  assert.equal(data.models.length,1);let model=data.models[0];assert.deepEqual([model.prices.input,model.prices.cachedInput,model.prices.output],[2,1,10]);
   checks.push('native connection dialog stays above API settings, lists 34 templates, and persists model prices');
-  await click('.api-model-row button:nth-of-type(2)');
+  await openDetail();
   await wait("document.querySelectorAll('dialog.api-model-detail-card .api-model-detail-row').length===5",'original-style model detail opens');
   assert.equal(await ev("document.querySelectorAll('.api-model-detail-row').length"),5);
   await screenshot('feature-api-model-detail');
@@ -55,13 +60,15 @@ export async function verifyFeatureUI({window,ev,wait,dispatcher,output}) {
   await screenshot('feature-api-quota');await ev('window.__whaleRenderTest.close()');
   await ev("document.querySelector('.dshwv-menu-btn').click()");
   await wait("document.querySelector('.dshwv-menu')?.classList.contains('dshwv-menu-open')",'menu opens for ledger');
-  const originalMenuHeight=await ev("Math.round(document.querySelector('.dshwv-menu').getBoundingClientRect().height)");
+  const originalMenuSize = await ev("(() => { const m = document.querySelector('.dshwv-menu'); return [m.offsetWidth, m.offsetHeight]; })()");
   await ev("[...document.querySelectorAll('.dshwv-menu button')].find(button=>button.textContent.includes('小龙娘记账')).click()");
   await wait("getComputedStyle(document.querySelector('.dshwv-usage-sub')).display!=='none'",'Xiaolongnu ledger opens');
   assert.equal(await ev("getComputedStyle(document.querySelector('.dshwv-usage-sub')).backgroundColor"),'rgba(0, 0, 0, 0)');
   assert.equal(await ev("!!document.querySelector('.dshwv-book-tools')"),false);
-  assert.match(await ev("getComputedStyle(document.querySelector('.dshwv-usagebody')).fontFamily"),/^Consolas/);
-  assert.match(await ev("getComputedStyle(document.querySelector('.dshwv-usage-sec>span:first-child')).fontFamily"),/^Consolas/);
+  assert.match(await ev("getComputedStyle(document.querySelector('.dshwv-usagebody')).fontFamily"),/^"JetBrains Mono", Consolas, .*monospace$/);
+  assert.match(await ev("getComputedStyle(document.querySelector('.dshwv-usage-sec>span:first-child')).fontFamily"),/^"Microsoft YaHei UI", .*sans-serif$/);
+  assert.equal(await ev("getComputedStyle(document.querySelector('.dshwv-usage-sec>span:first-child')).fontWeight"),'700');
+  assert.equal(await ev("getComputedStyle(document.querySelector('.dshwv-usagebody')).fontVariantNumeric"),'tabular-nums');
   assert.equal(await ev("document.querySelector('.dshwv-usage-days').children.length"),7);
   assert.equal(await ev("getComputedStyle(document.querySelector('.dshwv-usage-days')).overflowY"),'visible');
   assert.equal(await ev("Math.abs(document.querySelector('.dshwv-usage-days').scrollHeight-document.querySelector('.dshwv-usage-days').clientHeight)<=1"),true);
@@ -70,9 +77,12 @@ export async function verifyFeatureUI({window,ev,wait,dispatcher,output}) {
   assert.equal(await ev("[...document.querySelectorAll('.dshwv-usage-sec')].every(section=>{const total=section.querySelector('.dshwv-usage-total'),a=section.getBoundingClientRect(),b=total.getBoundingClientRect();return b.left>=a.left&&b.right<=a.right+.5})"),true);
   assert.equal(await ev("[...document.querySelectorAll('.dshwv-usage-days .dshwv-usage-money')].some(value=>value.textContent==='—'&&getComputedStyle(value).textAlign==='center')"),true);
   assert.equal(await ev("getComputedStyle(document.querySelector('.dshwv-usage-days .dshwv-usage-money')).width"),'68px');
-  assert.equal(await ev("document.querySelector('.dshwv-menu').style.height"),`${originalMenuHeight}px`);
+  await wait("document.querySelector('.dshwv-menu').getAnimations().every(a => a.playState === 'finished' || a.playState === 'idle')", 'menu opening animation settles');
+  const ledgerSize = await ev("(() => { const m = document.querySelector('.dshwv-menu'), r = m.getBoundingClientRect(); return { css: [m.style.width, m.style.height], rendered: [Math.round(r.width), Math.round(r.height)] }; })()");
+  assert.deepEqual(ledgerSize.css, originalMenuSize.map(n => n + 'px'));
+  assert.deepEqual(ledgerSize.rendered, originalMenuSize, 'the rendered ledger matches the original layout after the menu scale settles');
   assert.equal(await ev("getComputedStyle(document.querySelector('.dshwv-usage-sub')).overflowY"),'auto');
-  assert.match(await ev("getComputedStyle([...document.querySelectorAll('.dshwv-menu button')].find(button=>button.textContent.includes('返回'))).fontFamily"),/^Consolas/);
+  assert.match(await ev("getComputedStyle([...document.querySelectorAll('.dshwv-menu button')].find(button=>button.textContent.includes('返回'))).fontFamily"),/^"JetBrains Mono", Consolas, .*monospace$/);
   await screenshot('feature-xiaolongnu-ledger');
   await ev("[...document.querySelectorAll('.dshwv-menu button')].find(button=>button.textContent.includes('返回')).click()");
   checks.push('Xiaolongnu ledger matches DSH height and typography while all seven daily rows stay expanded and money columns remain readable');
@@ -85,13 +95,43 @@ export async function verifyFeatureUI({window,ev,wait,dispatcher,output}) {
   await wait("!window.__dshwRemindMask?.isConnected",'turn editor saved');
   const usage=dispatcher.whale.readUsageSettings();assert.equal(usage.turnCost.lines.length,3);assert.equal(usage.turnCost.lines[1].text,'{turn_primary}');
   checks.push('turn prompt editor uses actual preview values and writes reusable modules');
-  await ev("window.dispatchEvent(new Event('whale-open-settings'))");
-  await wait("document.querySelector('#settings-dialog').open",'reopen settings for removal');
-  await click('.api-model-row button:nth-of-type(3)');
-  await wait("document.querySelector('dialog.api-model-card')?.open",'native deletion confirmation');
-  await click('dialog.api-model-card .primary');
-  await wait("!document.querySelector('.api-model-row')",'model removed');
+  await openDetail();
+  const remove = async () => {
+    await click('dialog.api-model-detail-card [data-action="remove-model"]');
+    await wait("document.querySelector('dialog.api-model-confirm-card')?.matches(':modal')", 'native deletion confirmation');
+    assert.match(await ev("document.querySelector('dialog.api-model-confirm-card').innerText"), /UI 模型测试/);
+  };
+  await remove();
+  await click('dialog.api-model-confirm-card .quiet');
+  await wait("!document.querySelector('dialog.api-model-confirm-card')", 'cancel deletion');
+  assert.equal(JSON.parse((await dispatcher.dispatch('/api/models')).body).models[0].id,model.id);
+  const originalDispatch = dispatcher.dispatch;
+  let attempts = 0;
+  dispatcher.dispatch = async (route, options) => {
+    const url = new URL(route, 'whale://widget');
+    if (options?.method === 'DELETE' && url.pathname === '/api/models' && url.searchParams.get('id') === model.id) {
+      attempts++;
+      return { status: 507, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: false, error: '测试删除未写入' }) };
+    }
+    return originalDispatch(route, options);
+  };
+  try {
+    await remove();
+    await click('dialog.api-model-confirm-card .primary');
+    await wait(`document.querySelector('dialog.api-model-detail-card [role=alert]')?.checkVisibility({opacityProperty:true})
+      && document.querySelector('dialog.api-model-detail-card [role=alert]').textContent.includes('测试删除未写入')
+      && !document.querySelector('[data-action="remove-model"]').disabled`, 'failed deletion stays visible and can be retried');
+    assert.equal(attempts, 1);
+    assert.equal(JSON.parse((await dispatcher.dispatch('/api/models')).body).models[0].id, model.id);
+    assert.equal(await settings.evaluate(`!!${card}`), true);
+  } finally { dispatcher.dispatch = originalDispatch; }
+  checks.push('a failed model deletion keeps the record and shows an actionable error inside the modal');
+  await remove();
+  await click('dialog.api-model-confirm-card .primary');
+  await wait("!document.querySelector('dialog.api-model-card')", 'model deleted');
+  await settings.wait(`!${card}`, 'removed model disappears from the open list');
   assert.equal(JSON.parse((await dispatcher.dispatch('/api/models')).body).models.length,0);
+  await settings.close();
   checks.push('model removal uses a reachable native confirmation and removes the saved record');
   return {checks};
 }

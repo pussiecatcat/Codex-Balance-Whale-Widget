@@ -1,42 +1,47 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { once } from 'node:events';
 
-export async function verifyPrivacyUI({ window, ev, wait, dispatcher, output, dataDir }) {
+export async function verifyPrivacyUI({ settingsDriver: panel, dispatcher, output, dataDir }) {
   const config = dispatcher.whale.config, original = config.load(), checks = [];
   assert.equal(path.resolve(config.codexHome), path.join(path.resolve(dataDir), 'fixture-codex'));
   const seeded = { ...original, baseUrl: 'https://private-ui-fixture.invalid/v1', keyEnv: 'PRIVATE_UI_FIXTURE_KEY',
     dashboardUrl: 'https://private-ui-fixture.invalid/billing', projectDir: path.join(dataDir, 'PRIVATE_UI_FIXTURE_PATH'),
     models: { ...original.models, PRIVATE_UI_FIXTURE_MODEL: { input: 1, cachedInput: 0.1, output: 3 } } };
-  const open = async () => {
-    await ev("window.dispatchEvent(new Event('whale-open-settings'))");
-    await wait("document.querySelector('#settings-dialog').open", 'private settings editor');
-  };
-  const save = async () => {
-    const reloaded = once(window.webContents, 'did-finish-load');
-    await ev("document.querySelector('#settings-form').requestSubmit()"); await reloaded;
-    await wait('!!window.__whaleRenderTest?.status', 'private editor save and reload');
-  };
+  const { evaluate, row } = panel;
+  const clear = () => evaluate(`${row('api.baseUrl')}.querySelector('[data-reset-field="baseUrl"]').click()`);
   try {
-    config.save(seeded); await open();
-    const content = await ev("(() => {const form=document.querySelector('#settings-form');return form.innerText+' '+[...form.querySelectorAll('input')].map(el=>el.value+' '+el.placeholder+' '+el.title).join(' ');})()");
+    config.save(seeded);
+    await panel.open('api');
+    const content = await evaluate("document.body.innerText + JSON.stringify([...document.querySelectorAll('input')].map(el=>[el.value,el.placeholder,el.title]))");
     assert.doesNotMatch(content, /PRIVATE_UI_FIXTURE|private-ui-fixture/i);
-    const response = await ev("fetch('/api/config').then(r=>r.text())");
+    const response = await evaluate("fetch('/api/config').then(r=>r.text())");
     assert.doesNotMatch(response, /PRIVATE_UI_FIXTURE|private-ui-fixture/i);
-    fs.writeFileSync(path.join(output, 'privacy-settings.png'), (await window.webContents.capturePage()).toPNG());
-    await save();
-    assert.deepEqual(config.load(), seeded);
-    await open();
-    await ev("document.querySelector('[data-reset-field=baseUrl]').click()");
-    await save();
-    assert.equal(config.load().baseUrl, '');
-    assert.equal(config.load().keyEnv, seeded.keyEnv);
-    assert.deepEqual(config.load().models, seeded.models);
-    checks.push('actual settings dialog and GET response omit private configuration; untouched saves preserve it and explicit reset clears only the selected field');
+    assert.equal(JSON.parse(response).configured.baseUrl, true);
+    assert.equal(await evaluate(`${row('api.baseUrl')}.querySelector('input').value`), '');
+    fs.writeFileSync(path.join(output, 'privacy-settings.png'), (await panel.current().webContents.capturePage()).toPNG());
+    const before = config.load();
+    await panel.change('api.baseUrl', 'https://replacement.invalid/v1');
+    await panel.change('api.baseUrl', '');
+    assert.equal(await evaluate('__whaleSettingsTest.anyDirty()'), false);
+    await panel.change('api.refreshSeconds', 97);
+    await panel.save();
+    assert.deepEqual(config.load(), { ...before, refreshSeconds: 97 });
+    await clear();
+    assert.equal(config.load().baseUrl, seeded.baseUrl);
+    assert.equal(await evaluate('__whaleSettingsTest.anyDirty()'), true);
+    await clear();
+    assert.equal(await evaluate('__whaleSettingsTest.anyDirty()'), false);
+    await clear();
+    await panel.save();
+    assert.deepEqual(config.load(), { ...before, refreshSeconds: 97, baseUrl: '' });
+    assert.equal(await evaluate(`${row('api.baseUrl')}.querySelector('[data-reset-field]').hidden`), true);
+    checks.push('settings and GET mask private values, empty edits and undo preserve them, and explicit clear only resets the selected field on save');
   } finally {
-    config.save(original);
-    await ev("document.querySelector('#settings-dialog').close()").catch(() => {});
+    if (panel.current()) await evaluate('__whaleSettingsTest.revert()').catch(() => {});
+    await panel.close();
+    config.store.writeCodex(original);
+    config.invalidate();
   }
   return { checks };
 }

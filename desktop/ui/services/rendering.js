@@ -63,7 +63,7 @@ export function fitFrameToBubble(frame) {
     // A resize observer can fire after its frame was detached; there is nothing
     // to fit then, and touching closest() on null would break the batch.
     if (!frame) return 1;
-    const pop = frame.closest('.dshwv-pop');
+    const pop = frame.closest('.dshwv-pop, .dshwv-minipop');
     const path = pop && pop.querySelector('.dshwv-bshape');
     if (!frame.isConnected || !path || typeof path.isPointInFill !== 'function') return 1;
     // getBoundingClientRect reports transformed geometry, so a scale left by the

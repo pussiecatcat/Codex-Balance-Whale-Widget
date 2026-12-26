@@ -12,6 +12,7 @@ import { verifyRendering } from './render-regression.mjs';
 import { verifyCurrency } from './currency-regression.mjs';
 import { verifyHostOcclusion } from './host-occlusion.mjs';
 import { verifyAuditUI } from './audit-ui-regression.mjs';
+import { createSettingsDriver } from './settings-driver.mjs';
 import { verifyFeatureUI } from './feature-ui-regression.mjs';
 
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -42,13 +43,12 @@ export async function makeFixture(dataDir) {
       'dshw-pos': JSON.stringify({ v: 2, hAnchor: 'left', hDist: 180, vAnchor: 'top', vDist: 190 }),
     }));
   }
-  const insightOptions = {};
-  if (process.env.WHALE_BUBBLE_VISUAL === '1') {
-    service.fixtureSubscription = { status: 'ready', windows: [], planType: 'plus' };
-    const snapshot = () => ({ ok: true, subscription: { available: true, observedAt: Date.now(), ...service.fixtureSubscription }, pricing: {}, tokens: null });
-    insightOptions.insightsService = { get: async () => snapshot(), getQuota: async () => snapshot(), close() {} };
-  }
-  return { service, ...insightOptions, monitor: false, autoRefresh: false, fxFetchImpl: async () => new Response(JSON.stringify({ amount: 1, base: 'USD', date: '2026-09-15', rates: { CNY: 6.7115 } }), { headers: { 'Content-Type': 'application/json' } }) };
+  // All desktop scenarios use isolated subscription data, including
+  // the subscription shape checks reached from the default suite.
+  service.fixtureSubscription = { status: 'ready', windows: [], planType: 'plus' };
+  const snapshot = async () => ({ ok: true, subscription: { available: true, observedAt: Date.now(), ...service.fixtureSubscription }, pricing: {}, tokens: null });
+  const insightsService = { get: snapshot, getQuota: snapshot, close() {} };
+  return { service, insightsService, monitor: false, autoRefresh: false, fxFetchImpl: async () => new Response(JSON.stringify({ amount: 1, base: 'USD', date: '2026-09-15', rates: { CNY: 6.7115 } }), { headers: { 'Content-Type': 'application/json' } }) };
 }
 
 export async function verifyDesktop({ app, window, screen, setHost, setTestCursor, dispatcher, dataDir, errors, renderInfo, settingsWindow }) {
@@ -101,14 +101,21 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
       window.addEventListener('error',e=>window.__fixturePointerLog.push({type:'error',message:e.message,stack:e.error?.stack}));
     })()`);
     assert.equal(window.isVisible(), true); assert.equal(window.webContents.getURL(), 'whale://widget/widget.html'); checks.push('local protocol and visible transparent window');
+    const settingsDriver = createSettingsDriver({ window, settingsWindow });
+    if (process.env.WHALE_CURRENCY_ONLY === '1') {
+      const result = await verifyCurrency({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, settingsDriver });
+      assert.equal(errors.length, 0, JSON.stringify(errors));
+      fs.writeFileSync(path.join(output, 'desktop-follow.json'), JSON.stringify({ ok: true, checks: result.checks, errors }, null, 2));
+      await setHost({ hostAlive: false }); return;
+    }
     if (process.env.WHALE_FEATURE_UI_ONLY === '1') {
-      checks.push(...(await verifyFeatureUI({window,ev,wait,dispatcher,output})).checks);
+      checks.push(...(await verifyFeatureUI({window,ev,wait,dispatcher,output,settingsDriver})).checks);
       assert.equal((errors || []).length,0,JSON.stringify(errors));
       fs.writeFileSync(path.join(output,'desktop-follow.json'),JSON.stringify({ok:true,checks,errors,featureUiOnly:true},null,2));
       await setHost({hostAlive:false});return;
     }
     if (process.env.WHALE_COMPLETE_UI_ONLY === '1') {
-      checks.push(...(await verifyAuditUI({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir })).checks);
+      checks.push(...(await verifyAuditUI({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir, settingsDriver })).checks);
       assert.equal((errors || []).length, 0, JSON.stringify(errors));
       fs.writeFileSync(path.join(output, 'desktop-follow.json'), JSON.stringify({ ok: true, checks, errors, dataDir, auditUiOnly: true }, null, 2));
       await setHost({ hostAlive: false }); return;
@@ -305,8 +312,8 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
       fs.writeFileSync(path.join(output, 'desktop-follow.json'), JSON.stringify({ ok: true, checks, expectedConsole, rendering: renderInfo() }, null, 2));
       await setHost({ hostAlive: false }); return;
     }
-    checks.push(...(await verifyCurrency({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output })).checks);
-    checks.push(...(await verifyAuditUI({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir })).checks);
+    checks.push(...(await verifyCurrency({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, settingsDriver })).checks);
+    checks.push(...(await verifyAuditUI({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir, settingsDriver })).checks);
     window.setIgnoreMouseEvents = nativeIgnore;
     nativeIgnore(!renderInfo().inputEnabled, {forward:true});
     checks.push(...(await verifyHostOcclusion({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output, dataDir, setHost, setTestCursor, host, renderInfo })).checks);

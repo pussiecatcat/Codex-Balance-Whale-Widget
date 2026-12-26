@@ -13,7 +13,7 @@ function element() {
       contains() { return false; },
       toggle() {},
     },
-    textContent: '', title: '', children: [], parentNode: null, scrollTop: 0, offsetHeight: 360,
+    textContent: '', title: '', children: [], parentNode: null, scrollTop: 0, offsetWidth: 300, offsetHeight: 360,
     rect: { width: 300, height: 360 },
     getBoundingClientRect() { return this.rect; },
     appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
@@ -57,8 +57,20 @@ test('showing the ledger sizes it from the compact menu and flips the button', t
   assert.equal(calls.render, 1);
 });
 
+test('opening the ledger during the menu scale transition locks the unscaled layout size', t => {
+  const { navigation, menuBox } = fixture(t);
+  menuBox.offsetWidth = 284;
+  menuBox.offsetHeight = 257;
+  menuBox.rect = { width: 285.2, height: 258.1 };
+  navigation.show();
+  assert.equal(menuBox.style.width, '284px');
+  assert.equal(menuBox.style.height, '257px');
+});
+
 test('a menu box that reports nothing falls back to the default 300x360 ledger', t => {
   const { navigation, menuBox } = fixture(t);
+  menuBox.offsetWidth = 0;
+  menuBox.offsetHeight = 0;
   menuBox.rect = { width: 0, height: 0 };
   navigation.show();
   assert.equal(menuBox.style.width, '300px');
@@ -67,7 +79,7 @@ test('a menu box that reports nothing falls back to the default 300x360 ledger',
 
 test('a menu box that throws while measuring still opens at the default size', t => {
   const { navigation, menuBox } = fixture(t);
-  menuBox.getBoundingClientRect = () => { throw new Error('detached'); };
+  Object.defineProperty(menuBox, 'offsetWidth', { get() { throw new Error('detached'); } });
   navigation.show();
   assert.equal(navigation.isOpen(), true);
   assert.equal(menuBox.style.width, '300px');

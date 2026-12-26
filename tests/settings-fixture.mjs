@@ -174,6 +174,8 @@ export async function verifySettingsWindow({ window, settingsWindow, openSetting
     return win && !win.isDestroyed() && !win.webContents.isLoading() ? win : null;
   }, 'settings window to load');
 
+  await wait(() => current.isVisible() && !current.isMinimized(), '首次打开即可看到设置窗口');
+  check(current === first, '只点一次就显示初始设置窗口');
   const second = openSettingsWindow();
   check(second === first, '重复打开设置返回同一个窗口，不叠加第二个');
   const windowCount = (await import('electron')).BrowserWindow.getAllWindows().length;

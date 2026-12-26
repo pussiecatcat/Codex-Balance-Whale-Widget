@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const supervisorPath = path.join(root, 'desktop', 'macos', 'supervisor.mjs');
 const bridgeUrl = pathToFileURL(path.join(root, 'runtime', 'bridge.mjs')).href;
-const skip = process.platform === 'win32' ? 'the macOS supervisor uses Unix sockets and executable scripts' : false;
+const windows = process.platform === 'win32';
 
 const ALIVE = { hostAlive: true, hostPid: 4242, hostSession: 'fixture', window: '7', visible: true, attached: true, nativeFollowing: false, followMode: 'macos-cgwindow-poll' };
 const GONE = { hostAlive: false, hostPid: 0, hostSession: '', window: '0', visible: false, attached: false, nativeFollowing: false, followMode: 'macos-cgwindow-poll' };
@@ -88,24 +88,29 @@ function startSupervisor(t, scenario) {
   fs.mkdirSync(dataDir);
   fs.writeFileSync(path.join(pluginRoot, 'desktop', 'main.cjs'), fakeElectron(pluginRoot));
   fs.writeFileSync(path.join(pluginRoot, 'probe.cjs'), fakeProbe(pluginRoot, scenario));
-  const probePath = path.join(pluginRoot, 'probe');
-  fs.writeFileSync(probePath, '#!/bin/sh\nexec ' + JSON.stringify(process.execPath) + ' ' + JSON.stringify(path.join(pluginRoot, 'probe.cjs')) + ' "$@"\n', { mode: 0o755 });
+  const probePath = path.join(pluginRoot, windows ? 'probe.cjs' : 'probe');
+  if (!windows) fs.writeFileSync(probePath, '#!/bin/sh\nexec ' + JSON.stringify(process.execPath) + ' ' + JSON.stringify(path.join(pluginRoot, 'probe.cjs')) + ' "$@"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(dataDir, 'follow-config.json'), JSON.stringify({ platform: 'darwin', mode: 'follow-codex', enabled: true, electronPath: process.execPath, probePath }));
 
-  const supervisor = spawn(process.execPath, [supervisorPath, '--data-dir', dataDir, '--plugin-root', pluginRoot], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const args = [supervisorPath, '--data-dir', dataDir, '--plugin-root', pluginRoot];
+  if (windows) args.unshift('--require', path.join(root, 'tests', 'windows-supervisor-fixture.cjs'));
+  const supervisor = spawn(process.execPath, args, {
+    stdio: windows ? ['ignore', 'ignore', 'pipe', 'ipc'] : ['ignore', 'ignore', 'pipe'], windowsHide: true,
+  });
+  const stop = () => windows && supervisor.connected ? supervisor.send('SIGTERM') : supervisor.kill('SIGTERM');
   let stderr = '';
   supervisor.stderr.on('data', data => { stderr += data; });
   const exited = new Promise(resolve => supervisor.once('exit', (code, signal) => resolve({ code, signal })));
   t.after(async () => {
     if (supervisor.exitCode === null && supervisor.signalCode === null) {
-      supervisor.kill('SIGTERM');
+      stop();
       await within(exited, 8000);
       if (supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill('SIGKILL');
     }
     fs.rmSync(base, { recursive: true, force: true });
   });
   return {
-    supervisor,
+    supervisor, stop,
     exited,
     running: () => supervisor.exitCode === null && supervisor.signalCode === null,
     log: () => { try { return fs.readFileSync(path.join(dataDir, 'macos-supervisor.log'), 'utf8'); } catch { return stderr; } },
@@ -116,13 +121,14 @@ function startSupervisor(t, scenario) {
 }
 
 async function stopSupervisor(fixture) {
-  fixture.supervisor.kill('SIGTERM');
+  fixture.stop();
   const result = await within(fixture.exited, 8000);
   assert.ok(result, 'supervisor did not stop on SIGTERM');
+  assert.deepEqual(result, { code: 0, signal: null });
   assert.match(fixture.log(), /stopping: SIGTERM/);
 }
 
-test('a silent window probe is restarted without telling Electron that Codex exited', { skip, timeout: 40000 }, async t => {
+test('a silent window probe is restarted without telling Electron that Codex exited', { timeout: 40000 }, async t => {
   // Every probe reports Codex once and then goes quiet, like a probe stuck in
   // a slow window-list call or held across system sleep.
   const fixture = startSupervisor(t, '(run, emit, ALIVE) => emit(ALIVE)');
@@ -142,7 +148,7 @@ test('a silent window probe is restarted without telling Electron that Codex exi
   await stopSupervisor(fixture);
 });
 
-test('the supervisor keeps running after Electron exits and no child process is left', { skip, timeout: 40000 }, async t => {
+test('the supervisor keeps running after Electron exits and no child process is left', { timeout: 40000 }, async t => {
   // First run: Codex is open, then closes and the probe exits. Later runs see
   // Codex closed and exit at once, so for long stretches the supervisor has no
   // child at all. It used to drain its event loop here and exit with code 0.

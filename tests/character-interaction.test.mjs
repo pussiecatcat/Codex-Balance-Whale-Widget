@@ -37,9 +37,10 @@ function fixture({ menuOpen = false } = {}) {
   const documentStub = element('document');
   const state = { left: 100, top: 200, flip: false, h: null, v: null, hOff: 0, vOff: 0 };
   const dragStatus = { active: false };
-  const calls = { prepared: [], hits: [], pressed: 0, released: 0, clicks: 0, refreshed: [], settled: 0, saved: 0, menuClosed: 0, expressed: 0, cursors: [] };
+  const calls = { prepared: [], hits: [], pressed: 0, released: 0, clicks: 0, refreshed: [], settled: 0, saved: 0, menuClosed: 0, hidden: 0, expressed: 0, cursors: [] };
   let hitResult = true;
   const windowStub = element('window');
+  windowStub.getSelection = () => null;
   windowStub.requestAnimationFrame = callback => callback();
   calls.menuPositioned = 0;
 
@@ -63,7 +64,7 @@ function fixture({ menuOpen = false } = {}) {
     refreshFlip: () => {}, pressDown: () => { calls.pressed++; }, pressUp: () => { calls.released++; },
     whaleClick: () => { calls.clicks++; }, refresh: value => calls.refreshed.push(value),
     closeMenu: () => { calls.menuClosed++; }, toggleMenu: () => {}, closeRolePanel: () => {}, closeAudioGroupPanel: () => {},
-    hideBubble: () => {}, applyBubbleConfig: () => {}, positionMenu: () => { calls.menuPositioned++; },
+    hideBubble: () => { calls.hidden++; }, applyBubbleConfig: () => {}, positionMenu: () => { calls.menuPositioned++; },
     isMenuOpen: () => menuOpen, isMenuButtonHidden: () => false, isScrollGapEnabled: () => false,
   });
   return {
@@ -194,4 +195,18 @@ test('viewport resizing repositions an open menu even if its own size does not c
   const closed = fixture();
   closed.windowStub.fire('resize');
   assert.equal(closed.calls.menuPositioned, 0);
+});
+
+test('initial and repeated desktop mode announcements keep pending notices, a transition clears them', () => {
+  const { windowStub, calls } = fixture();
+  windowStub.fire('whale-desktop-mode', { detail: 'follow' });
+  windowStub.fire('whale-desktop-mode', { detail: 'follow' });
+  assert.equal(calls.hidden, 0);
+  assert.equal(calls.settled, 2);
+  windowStub.fire('whale-mode-changing');
+  windowStub.fire('whale-desktop-mode', { detail: 'standalone' });
+  assert.equal(calls.hidden, 1);
+  assert.equal(calls.settled, 3);
+  windowStub.fire('whale-desktop-mode', { detail: 'follow' });
+  assert.equal(calls.hidden, 2);
 });

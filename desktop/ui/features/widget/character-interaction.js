@@ -164,13 +164,21 @@ export function createCharacterInteraction(deps) {
   window.addEventListener('whale-hover', event => menuHover.pointerMove({ clientX: event.detail.x, clientY: event.detail.y }));
   root.addEventListener('lostpointercapture', event => endDrag(event, false));
   window.addEventListener('blur', () => endDrag(null, false));
-  window.addEventListener('whale-mode-changing', () => {
+  // Ready and same-mode acknowledgements also send whale-desktop-mode.
+  // They must not dismiss a notice published while the renderer started.
+  let desktopMode;
+  function resetForModeChange() {
     endDrag(null, false); closeMenu(); menuHover.reset(); hideBubble();
     window.getSelection()?.removeAllRanges(); menuHover.setCursor('');
+  }
+  window.addEventListener('whale-mode-changing', () => {
+    desktopMode = undefined;
+    resetForModeChange();
   });
-  window.addEventListener('whale-desktop-mode', () => {
-    endDrag(null, false); closeMenu(); menuHover.reset(); hideBubble(); settle();
-    window.getSelection()?.removeAllRanges(); menuHover.setCursor('');
+  window.addEventListener('whale-desktop-mode', ({ detail }) => {
+    if (desktopMode !== undefined && desktopMode !== detail) resetForModeChange();
+    desktopMode = detail;
+    settle();
   });
   accountView?.subscribe(() => {
     hideBubble(); applyBubbleConfig(); refresh(true);

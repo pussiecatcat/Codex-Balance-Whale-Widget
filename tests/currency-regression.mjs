@@ -1,11 +1,12 @@
 import fs from 'node:fs';
+import { clickWidgetControl } from './settings-driver.mjs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const api = 'window.__whaleRenderTest';
 const front = `document.querySelector('.dshwv-frame[data-buffer="'+${api}.status().front+'"]')`;
-export async function verifyCurrency({ window, ev, wait, clickAt, hitPoint, move, dispatcher, output }) {
+export async function verifyCurrency({ window, ev, wait, clickAt, dispatcher, output, settingsDriver: panel }) {
   const checks = [], details = {};
   const stable = () => wait(`!${api}.status().switching`, 'currency bubble commit');
   const text = () => ev(`${front}.textContent`);
@@ -16,12 +17,52 @@ export async function verifyCurrency({ window, ev, wait, clickAt, hitPoint, move
   const saveSettings = value => ev(`(async()=>{const c=await fetch('/api/sound-settings',{cache:'no-store'}).then(r=>r.json());return fetch('/api/sound-settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({schemaVersion:c.schemaVersion,revision:c.revision,size:c.size,usage:Object.assign({},c.usage,${JSON.stringify(value)})})}).then(r=>r.json())})()`);
   const refresh = async () => { await ev(`${api}.refresh(true)`); await wait(`!${api}.status().busy`, 'currency background refresh'); };
   const select = async currency => {
-    await ev(`(() => {const select=document.querySelector('#dshw-display-currency'); select.value=${JSON.stringify(currency)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await panel.open('appearance');
+    await panel.change('ui.displayCurrency', currency);
+    await panel.save();
     await wait(`WhaleMoney.state().displayCurrency===${JSON.stringify(currency)}`, 'display currency ' + currency);
   };
-  const clickSelector = async selector => clickAt(await ev(`(() => {const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.checkVisibility({opacityProperty:true}));if(!e)throw new Error('missing visible '+${JSON.stringify(selector)});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`));
-  const buttonByText = async value => clickAt(await ev(`(() => {const e=[...document.querySelectorAll('.dshwv-menu button')].find(e=>e.textContent.trim()===${JSON.stringify(value)}&&e.checkVisibility({opacityProperty:true}));if(!e)throw new Error('missing button '+${JSON.stringify(value)});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`));
-  const summaries = () => ev("Object.fromEntries([...document.querySelectorAll('[data-money-role]')].map(e=>[e.dataset.moneyRole,e.textContent]))");
+  const openEditor = async kind => {
+    await panel.open('api');
+    await panel.evaluate(`${panel.row('usage.' + kind + 'Modules')}.closest('.set-editor-card').querySelector('.set-editor-open').click()`);
+    await wait(`document.querySelector('[data-money-input=${kind}]')?.isConnected`, kind + ' editor');
+  };
+  const clickSelector = selector => clickWidgetControl(ev, clickAt, selector);
+  // The compact menu no longer contains inline summaries. Read the numbers
+  // users see in the actual editors, without committing any draft.
+  const threshold = async kind => {
+    await openEditor(kind);
+    const value = await ev(`document.querySelector('[data-money-input=${kind}]').value`);
+    await ev("window.__dshwRemindMask.querySelector('.dshwv-bubbtn-no').click()");
+    await wait('!window.__dshwRemindMask?.isConnected', kind + ' editor cancelled');
+    return value;
+  };
+  const verifyPreview = async kind => {
+    const result = await ev(`(async () => {
+      const preview = window.__dshwRemindMask.querySelector('.dshwv-minipop');
+      await Promise.all([...preview.querySelectorAll('img')].map(image => image.decode().catch(() => {})));
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const path = preview.querySelector('.dshwv-bshape'), bounds = preview.getBoundingClientRect();
+      const inverse = path.getScreenCTM().inverse();
+      let count = 0, clipped = 0;
+      for (const row of preview.querySelectorAll('.dshwv-trow')) {
+        const range = document.createRange();
+        range.selectNodeContents(row);
+        for (const r of range.getClientRects()) {
+          if (!r.width || !r.height) continue;
+          count++;
+          for (const x of [r.left + .5, r.right - .5]) for (const y of [r.top + .5, r.bottom - .5]) {
+            if (x < bounds.left || y < bounds.top || x > bounds.right || y > bounds.bottom ||
+              !path.isPointInFill(new DOMPoint(x, y).matrixTransform(inverse))) clipped++;
+          }
+        }
+      }
+      return { count, clipped };
+    })()`);
+    details[kind + 'Preview'] = result;
+    assert.ok(result.count > 0, kind + ' preview contains real text');
+    assert.equal(result.clipped, 0, kind + ' preview stays in the visible white bubble');
+  };
   const initialSettings = await settings();
   const original = { amount: dispatcher.whale.provider.amount, currency: dispatcher.whale.provider.currency };
   const below = 5.123456789, budget = 20.13579;
@@ -31,21 +72,18 @@ export async function verifyCurrency({ window, ev, wait, clickAt, hitPoint, move
     await saveSettings({ ...initialSettings, alert: { ...initialSettings.alert, on: true, below, autoClose: false }, budget: { ...initialSettings.budget, on: true, amount: budget, autoClose: false } });
     dispatcher.whale.provider.amount = 12.3456; dispatcher.whale.provider.currency = 'USD';
     await refresh();
-    window.focus(); await wait('document.hasFocus()', 'currency fixture focus');
-    const point = await hitPoint(); move(point.x, point.y);
-    await wait("document.querySelector('.dshwv-menu-btn').checkVisibility({opacityProperty:true})", 'currency menu hover affordance');
-    if (!(await ev("document.querySelector('.dshwv-menu').checkVisibility({opacityProperty:true})"))) await clickSelector('.dshwv-menu-btn');
-    await buttonByText('查看 API 消费记录');
-    await wait("document.querySelector('[data-money-role=alert]')?.textContent.includes('$5.12')", 'usage settings loaded');
+    await ev(`${api}.usage()`);
     const appearance = await ev("(() => {const img=document.querySelector('.dshwv-img'),root=document.querySelector('.dshwv-root');return{src:img.currentSrc,width:root.offsetWidth,height:root.offsetHeight,transition:getComputedStyle(root).transitionDuration}})()");
     await ev(`${api}.scene([{type:'text',text:'当前 API 余额'},{type:'balance',tpl:'余额 {balance_api}'},{type:'today'}],0)`); await stable(); await delay(450);
     await ev(`window.__currencyFrame=${front};window.__currencyNodes=[...window.__currencyFrame.childNodes]`);
     const usd = await text(); assert.match(usd, /余额 \$ 12\.35/);
-    assert.deepEqual(await summaries(), { alert: '余额 ≤ $5.12 时提醒', budget: '已用 ≥ $20.14 时提醒' });
+    assert.equal(await threshold('alert'), '5.12');
+    assert.equal(await threshold('budget'), '20.14');
     await capture('currency-usd');
     await select('CNY');
     assert.match(await text(), /余额 ¥ 82\.86/);
-    assert.deepEqual(await summaries(), { alert: '余额 ≤ ¥34.39 时提醒', budget: '已用 ≥ ¥135.14 时提醒' });
+    assert.equal(await threshold('alert'), '34.39');
+    assert.equal(await threshold('budget'), '135.14');
     assert.equal(await ev(`window.__currencyFrame===${front}&&window.__currencyNodes.every((node,i)=>node===window.__currencyFrame.childNodes[i])`), true);
     await capture('currency-cny');
     checks.push('real currency selector updates balance, warning and budget together without rebuilding the visible bubble');
@@ -64,23 +102,23 @@ export async function verifyCurrency({ window, ev, wait, clickAt, hitPoint, move
     await select('CNY'); assert.equal(await text(), '缓冲区复用后仍稳定');
     checks.push('switching currencies never rerolls random text and reused buffer nodes have no stale money bindings');
 
-    await clickSelector('[data-money-role=alert] + button');
-    await wait("document.querySelector('[data-money-input=alert]')?.isConnected", 'warning editor');
+    await openEditor('alert');
     assert.equal(await ev("document.querySelector('[data-money-input=alert]').value"), '34.39');
     for (let i = 0; i < 20; i++) await ev(`WhaleMoney.setDisplayCurrency(${JSON.stringify(i % 2 ? 'CNY' : 'USD')})`);
     await capture('currency-warning-editor');
+    await verifyPreview('alert');
     await clickSelector('.dshwv-bubmask .dshwv-bubbtn-ok');
     await wait("!document.querySelector('[data-money-input=alert]')", 'warning editor saved');
     assert.equal((await settings()).alert.below, below);
     checks.push('saving an unedited warning after repeated currency changes preserves every native decimal');
 
-    await clickSelector('[data-money-role=budget] + button');
-    await wait("!!document.querySelector('[data-money-input=budget]')", 'budget editor');
+    await openEditor('budget');
     await ev("(() => {const input=document.querySelector('[data-money-input=budget]');input.value='350';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await select('USD'); await select('CNY');
     assert.equal(await ev("document.querySelector('[data-money-input=budget]').value"), '350.00');
     assert.match(await ev("window.__dshwRemindMask.innerText"), /¥350\.00/);
     await capture('currency-budget-editor');
+    await verifyPreview('budget');
     await clickSelector('.dshwv-bubmask .dshwv-bubbtn-ok');
     await wait("!document.querySelector('[data-money-input=budget]')", 'budget editor saved');
     assert.ok(Math.abs((await settings()).budget.amount - 350 / 6.7115) < 1e-10);
@@ -96,9 +134,9 @@ export async function verifyCurrency({ window, ev, wait, clickAt, hitPoint, move
     assert.equal(await ev('WhaleMoney.state().displayCurrency'), 'USD');
     await ev(`${api}.scene([{type:'balance'}],0)`); await stable();
     assert.equal(await text(), '$ 100.00');
-    assert.equal((await summaries()).alert, '余额 ≤ $0.76 时提醒');
+    assert.equal(await threshold('alert'), '0.76');
     await select('CNY'); assert.equal(await text(), '¥ 671.15');
-    assert.equal((await summaries()).alert, '余额 ≤ ¥5.12 时提醒');
+    assert.equal(await threshold('alert'), '5.12');
     checks.push('a CNY API uses the inverse quote for USD display and refresh does not reset the selected currency');
     const afterAppearance = await ev("(() => {const img=document.querySelector('.dshwv-img'),root=document.querySelector('.dshwv-root');return{src:img.currentSrc,width:root.offsetWidth,height:root.offsetHeight,transition:getComputedStyle(root).transitionDuration}})()");
     assert.deepEqual(afterAppearance, appearance);
@@ -108,11 +146,12 @@ export async function verifyCurrency({ window, ev, wait, clickAt, hitPoint, move
     return { checks };
   } catch (error) {
     await capture('currency-failure').catch(() => {});
-    fs.writeFileSync(path.join(output, 'currency-regression.json'), JSON.stringify({ ok: false, checks, details, error: error.stack, state: await ev('WhaleMoney.state()'), summaries: await summaries(), text: await text() }, null, 2));
+    fs.writeFileSync(path.join(output, 'currency-regression.json'), JSON.stringify({ ok: false, checks, details, error: error.stack, state: await ev('WhaleMoney.state()'), text: await text() }, null, 2));
     throw error;
   } finally {
     await ev("if(window.__currencyNativeRandom)Math.random=window.__currencyNativeRandom").catch(() => {});
     dispatcher.whale.provider.amount = original.amount; dispatcher.whale.provider.currency = original.currency;
+    await panel.close();
     await saveSettings(initialSettings);
     await ev(`${api}.close();${api}.usage();WhaleMoney.setDisplayCurrency('USD')`);
     if (await ev("document.querySelector('.dshwv-menu').checkVisibility({opacityProperty:true})")) await ev("document.querySelector('.dshwv-menu-btn').click()");

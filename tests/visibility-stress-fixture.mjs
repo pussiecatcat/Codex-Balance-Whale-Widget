@@ -72,6 +72,7 @@ export async function verifyDesktop({ app, window, screen, setHost, dispatcher, 
     const fixture = await host.ready;
     native = childControl(process.env.WHALE_TEST_POWERSHELL || 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-NonInteractive', '-File', path.join(ROOT, 'tests', 'visibility-stress-native.ps1'), '-Overlay', window.getNativeWindowHandle().readBigUInt64LE().toString(), '-OverlayPid', String(process.pid), '-FixtureHost', fixture.handle, '-FixturePid', String(fixture.pid)], env);
     await native.ready;
+    await host.request('show-fixture');
     // Keep production's non-topmost owned window policy. Raising either HWND
     // before sampling can restore a lost surface and conceal the failure.
     const pollHost = async () => {
@@ -93,13 +94,28 @@ export async function verifyDesktop({ app, window, screen, setHost, dispatcher, 
     await ev("window.__whaleRenderTest.close(); window.__whaleRenderTest.scale(1); window.__whaleRenderTest.place(120,80,false); const style=document.createElement('style'); style.textContent='*,*::before,*::after{animation:none!important;transition:none!important}';document.head.append(style);document.getAnimations().forEach(a=>a.pause())");
     await waitFor(() => window.isVisible() && !renderInfo().visibility.pending, 'initial mapped surface');
     await delay(500);
+    // Background launches on Windows may have keyboard focus within the
+    // app while a different process still owns the foreground. This is a
+    // setup condition, not a failed pixel comparison. Wait before taking
+    // the reference and never activate either window during measurement.
+    if (lastState.foreground !== fixture.handle) {
+      const waitingAt = Date.now();
+      process.stdout.write(JSON.stringify({ waitingForFixture: true }) + '\n');
+      fs.writeFileSync(path.join(output, 'waiting-for-fixture.json'), JSON.stringify({ waitingAt }));
+      await waitFor(() => lastState.foreground === fixture.handle, 'activate Whale isolated visibility stress before screen sampling', 45000);
+      results.windowPolicy.foregroundWaitMs = Date.now() - waitingAt;
+    }
+    results.windowPolicy.hostForeground = lastState.foreground === fixture.handle;
+    results.windowPolicy.aboveHost = lastState.visualDiagnostics?.aboveHost;
     const rectangle = await ev("document.querySelector('.dshwv-img').getBoundingClientRect().toJSON()");
     const reference = await window.webContents.capturePage();
     fs.writeFileSync(path.join(output, 'visibility-reference.png'), reference.toPNG());
     let points;
     const firstMismatches = new Set();
     const compositionOnly=process.env.WHALE_COMPOSITION_IDLE_TEST==='1';
-    async function pixels(label, save = false, deadline = Date.now() + 1200, obstructionDeadline = Date.now() + 60000, occludedMs = 0) {
+    let totalObstruction = 0;
+    async function pixels(label, save = false, deadline = Date.now() + 1200, occludedMs = 0) {
+      const sampleAt = Date.now();
       // Passive screen copy comes first. Never raise, focus, show, invalidate
       // or capturePage during sampling: each can heal the observed failure.
       const { png, unobscured, state: sampledState } = await native.request('capture');
@@ -109,9 +125,14 @@ export async function verifyDesktop({ app, window, screen, setHost, dispatcher, 
       assert.equal(sampledState.hostTopmost || sampledState.overlayTopmost, false, 'sampling never makes either fixture topmost');
       if (unobscured === false) {
         if(!occludedMs)process.stdout.write(JSON.stringify({screenObscured:true})+'\n');
-        if(Date.now()>=obstructionDeadline) throw new Error('Another application or system switcher obscured the fixture for 60 seconds; no surface verdict');
         await delay(250);
-        return pixels(label,save,Date.now()+1200,obstructionDeadline,occludedMs+250);
+        const blocked = Date.now() - sampleAt;
+        totalObstruction += blocked;
+        results.obstructionMs = totalObstruction;
+        if ((compositionOnly ? totalObstruction : occludedMs + blocked) >= 60000) {
+          throw new Error('Screen obstructed for 60 seconds during ' + label + '; no surface verdict');
+        }
+        return pixels(label, save, deadline + blocked, occludedMs + blocked);
       }
       if (!points) {
         const expected = reference.resize({ width: size.width, height: size.height }).toBitmap();
@@ -147,7 +168,7 @@ export async function verifyDesktop({ app, window, screen, setHost, dispatcher, 
         fs.writeFileSync(path.join(output, label + '-first-mismatch.png'), image.toPNG());
         fs.writeFileSync(path.join(output, label + '-first-mismatch.json'), JSON.stringify(evidence, null, 2));
       }
-      if (ratio < 0.85 && Date.now() < deadline) { await delay(75); return pixels(label, save, deadline, obstructionDeadline, occludedMs); }
+      if (ratio < 0.85 && Date.now() < deadline) { await delay(75); return pixels(label, save, deadline, occludedMs); }
       if (save || ratio < 0.85) fs.writeFileSync(path.join(output, label + '.png'), image.toPNG());
       if (ratio < 0.85) {
         results.failureState = { host: lastState, overlay: window.getBounds(), rendering: renderInfo(), dom: await ev("({rect:document.querySelector('.dshwv-img').getBoundingClientRect().toJSON(),viewport:[innerWidth,innerHeight]})") };

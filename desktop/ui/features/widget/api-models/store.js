@@ -23,6 +23,7 @@ export function createApiModelsStore({
   let loadedAt = 0;
   let pending = null;
   const values = new Map();
+  const valueJobs = new Map();
   const bindings = new Map();
   const failures = new Map();
   const store = storage || { getItem() { return null; }, setItem() {} };
@@ -35,9 +36,17 @@ export function createApiModelsStore({
 
   async function load(force = false) {
     if (pending) return pending;
-    if (!force && now() - loadedAt < CACHE_MS) return registry;
-    pending = call('/api/models').then(data => { registry = data; loadedAt = now(); return data; }).finally(() => { pending = null; });
-    return pending;
+    if (!force && loadedAt && now() - loadedAt < CACHE_MS) return registry;
+    // A write invalidates both cached data and any pre-write request. Its
+    // late response must neither republish deleted models nor clear a newer job.
+    const job = call('/api/models').then(data => {
+      if (pending !== job) return pending || registry;
+      registry = data;
+      loadedAt = now();
+      return registry;
+    }).finally(() => { if (pending === job) pending = null; });
+    pending = job;
+    return job;
   }
 
   function valueText(module, value) {
@@ -125,17 +134,28 @@ export function createApiModelsStore({
     for (const element of bindings.keys()) if (element === root || root.contains(element)) bindings.delete(element);
   }
 
+  async function fetchValue(id) {
+    try {
+      return await call('/api/models/value?id=' + encodeURIComponent(id));
+    } catch (error) {
+      return { error: error.message, code: error.payload?.code || error.code };
+    }
+  }
+
   async function refreshValue(id, force = false) {
+    if (!force && valueJobs.has(id)) return valueJobs.get(id);
     const old = values.get(id);
     if (!force && old && now() - old.at < CACHE_MS) return old.data;
-    try {
-      const data = await call('/api/models/value?id=' + encodeURIComponent(id));
+    // Saving or removing a model can leave an earlier request in flight.
+    // Only the current read may update the cache or consume a daily alert.
+    const job = fetchValue(id).then(data => {
+      if (valueJobs.get(id) !== job) return valueJobs.get(id) ?? values.get(id)?.data ?? null;
       values.set(id, { at: now(), data });
-    } catch (error) {
-      values.set(id, { at: now(), data: { error: error.message, code: error.payload?.code || error.code } });
-    }
-    paint(); checkAlerts(id, values.get(id).data);
-    return values.get(id).data;
+      paint(); checkAlerts(id, data);
+      return data;
+    }).finally(() => { if (valueJobs.get(id) === job) valueJobs.delete(id); });
+    valueJobs.set(id, job);
+    return job;
   }
 
   async function options(select, selected, changed) {
@@ -161,8 +181,13 @@ export function createApiModelsStore({
     }));
   }
 
-  function invalidate() { loadedAt = 0; }
-  function dropValue(id) { if (id) values.delete(id); }
+  function invalidate() { loadedAt = 0; pending = null; }
+  function dropValue(id) {
+    if (!id) return;
+    valueJobs.delete(id);
+    values.delete(id);
+    failures.delete(id);
+  }
   function changed() { onChanged(); }
   function start(scope) {
     scope.interval(monitor, 60000);

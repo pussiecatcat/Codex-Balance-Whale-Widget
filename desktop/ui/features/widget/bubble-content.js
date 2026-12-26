@@ -158,8 +158,10 @@ export function createBubbleContent(deps) {
       if (mod.type === 'balance' || mod.type === 'today') {
         var captured = { balance: state.balance, todayUsage: state.todayUsage, currency: state.currency || 'USD',
           status: state.status, code: state.code, stale: state.stale, updatedAt: state.updatedAt };
-        var moneyText = function () { return bubbleApiMoney(mod.type, captured); };
-        return { txt: bubbleContentText(mod, moneyText(), captured), line: null, moneyText: moneyText };
+        // The live binding writes immediately and on each currency change.
+        // Use the same template and captured amounts on every write.
+        var moneyText = function () { return bubbleContentText(mod, bubbleApiMoney(mod.type, captured), captured); };
+        return { txt: moneyText(), line: null, moneyText: moneyText };
       }
       var reminder = whaleMoneyTemplates.get(mod);
       function reminderText(template) {

@@ -13,7 +13,9 @@ const env = { ...process.env, WHALE_DESKTOP_TEST: '1', WHALE_DESKTOP_VERIFY_DIR:
 delete env.ELECTRON_RUN_AS_NODE;
 const scale = process.env.WHALE_TEST_SCALE;
 if (scale && !['1', '1.25', '1.5', '2'].includes(scale)) throw new Error('Unsupported fixture display scale');
-const child = spawn(executable, [path.join(ROOT, 'desktop', 'main.cjs'), '--whale-data=' + dataDir, ...(scale ? ['--force-device-scale-factor=' + scale] : [])], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+// This child owns real GUI windows. SW_HIDE can suppress the first settings
+// ShowWindow even after the renderer and its ready-to-show event have fired.
+const child = spawn(executable, [path.join(ROOT, 'desktop', 'main.cjs'), '--whale-data=' + dataDir, ...(scale ? ['--force-device-scale-factor=' + scale] : [])], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: false });
 let diagnostic = ''; child.stderr.on('data', d => { diagnostic += d; }); child.stdout.resume();
 const timer = setTimeout(() => child.kill(), 180000);
 const [code] = await once(child, 'close'); clearTimeout(timer);

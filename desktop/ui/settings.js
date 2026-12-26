@@ -80,6 +80,12 @@ const pages = { renderPage, toPatch, readValue, editorFor, defaultFor };
   }
 
   function change(field, value) {
+    if (field.private && value === undefined) {
+      delete state.draft[field.domain]?.[field.key];
+      updateChrome();
+      markRows();
+      return;
+    }
     if (field.id === 'usage.taskEndOn') { state.draft.__combo = value; updateChrome(); return; }
     const patch = pages.toPatch(field, value, { ...state.values, [field.domain]: mergedFor(field) });
     for (const [domain, changes] of Object.entries(patch)) {
@@ -687,6 +693,12 @@ const pages = { renderPage, toPatch, readValue, editorFor, defaultFor };
   // 别的入口（快捷菜单、挂件自身）改了同一批设置时同步已保存值，但不覆盖本页草稿。
   bridge.onSettingsChanged(change => {
     if (!change || !change.domain) return;
+    // Model mutations publish an invalidation only. Fetch the public list in
+    // the open providers page without replacing drafts on other pages.
+    if (change.domain === 'apiModels') {
+      if (state.page === 'providers') void hydrateProviders();
+      return;
+    }
     state.values[change.domain] = change.values;
     const keys = Array.isArray(change.keys) ? change.keys : [];
     for (const key of keys) {

@@ -76,3 +76,16 @@ test('modules from the other mode are hidden instead of shown as zero', () => {
   const apiView = api.snapshot([{ type: 'quota' }, { type: 'balance' }], true);
   assert.deepEqual(apiView.modules.map(module => module.type), ['balance']);
 });
+
+test('live money bindings retain both custom templates and the captured amounts', () => {
+  const values = { balance: 12.5, todayUsage: 1.2, currency: 'USD', status: 'ok' };
+  const scene = content(undefined, values).snapshot([
+    { type: 'balance', tpl: '还剩 {balance_api}，别名 {balance_ds}' },
+    { type: 'today', tpl: '日消费 {expense_api}，别名 {expense_ds}' },
+  ], true);
+  values.balance = 99;
+  values.todayUsage = 77;
+  const rows = scene.modules.map(mod => scene.rows.get(mod));
+  assert.deepEqual(rows.map(row => row.txt), ['还剩 $12.50，别名 $12.50', '日消费 $1.20，别名 $1.20']);
+  for (const row of rows) assert.equal(row.moneyText(), row.txt);
+});

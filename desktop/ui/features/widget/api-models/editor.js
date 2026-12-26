@@ -33,14 +33,28 @@ export function createApiModelsEditor({ document: doc, window: win, store, reque
         finally { test.disabled = false; }
       });
       button(row, '设置', 'quiet', () => openModelDetail(model));
-      button(row, '删除', 'quiet', async () => {
-        if (!await confirmRemoval(model)) return;
-        await request('/api/models?id=' + encodeURIComponent(model.id), 'DELETE', {});
-        store.dropValue(model.id); store.invalidate(); await render(); store.paint(); notifyChanged();
-      });
+      button(row, '删除', 'quiet', event => removeModel(model, event.currentTarget));
     }
     button(root, '添加服务商', 'primary', () => editor(null));
     el(root, 'p', '密钥只读取环境变量，配置文件不保存密钥内容。余额、预算和额度提醒在每个模型的“设置”中单独管理。', 'help');
+  }
+
+  async function removeModel(model, trigger, onRemoved = () => {}, notice = null) {
+    if (trigger.disabled || !await confirmRemoval(model) || !trigger.isConnected) return;
+    trigger.disabled = true;
+    if (notice) notice.hidden = true;
+    try {
+      await request('/api/models?id=' + encodeURIComponent(model.id), 'DELETE', {});
+    } catch (error) {
+      trigger.disabled = false;
+      const message = error.message || '删除失败，请重试';
+      if (notice?.isConnected) { notice.textContent = message; notice.hidden = false; }
+      else toast(message);
+      return;
+    }
+    onRemoved();
+    try { await finishSave(model.id); await render(); }
+    catch { toast('服务商已删除，列表刷新失败，请重新打开设置'); }
   }
 
   function confirmRemoval(model) {
@@ -92,10 +106,16 @@ export function createApiModelsEditor({ document: doc, window: win, store, reque
     const title = el(dialog, 'h3', model.name + (model.template === 'deepseek' ? '（内置）' : ''), 'dshwv-bubtitle');
     const summary = el(dialog, 'div', '正在读取模型状态…', 'api-model-detail-summary');
     const rows = el(dialog, 'div', '', 'api-model-detail-rows');
+    const notice = el(dialog, 'p', '', 'whale-sound-error');
+    notice.hidden = true;
+    notice.setAttribute('role', 'alert');
     const actions = el(dialog, 'div', '', 'dshwv-bubbtns api-model-detail-actions');
     let finished = false;
     const done = next => { if (finished) return; finished = true; closeDialog(dialog); if (next) next(); };
     button(actions, '密钥 / 接口', 'dshwv-bubbtn api-model-secondary', () => done(() => editor(model, { returnTo: model.id })));
+    const remove = button(actions, '删除', 'dshwv-bubbtn api-model-secondary',
+      event => removeModel(model, event.currentTarget, done, notice));
+    remove.dataset.action = 'remove-model';
     button(actions, '关闭', 'dshwv-bubbtn dshwv-bubbtn-ok', () => done());
     dialog.addEventListener('cancel', event => { event.preventDefault(); done(); });
     openDialog(dialog);

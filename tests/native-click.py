@@ -20,14 +20,16 @@ class Input(ctypes.Structure):
 api.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int]
 api.SendInput.restype = wintypes.UINT
 handle, expected_pid, x, y = map(int, sys.argv[1:])
-pid = wintypes.DWORD()
-api.GetWindowThreadProcessId(handle, ctypes.byref(pid))
-if pid.value != expected_pid:
-    raise RuntimeError('Fixture PID mismatch: no click sent')
+def require_fixture():
+    pid = wintypes.DWORD()
+    api.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+    if pid.value != expected_pid:
+        raise RuntimeError('Fixture PID mismatch: no click sent')
+
+require_fixture()
 old = wintypes.POINT()
 api.GetCursorPos(ctypes.byref(old))
 before = api.GetForegroundWindow() or 0
-pressed = False
 def send(flags):
     event = Input(0, Payload(mouse=Mouse(0, 0, 0, flags, 0, 0)))
     if api.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) != 1:
@@ -46,17 +48,22 @@ def send_click():
             send(4)
         raise RuntimeError('Windows click delivery failed')
 try:
-    api.SetCursorPos(x, y)
+    if not api.SetCursorPos(x, y):
+        raise RuntimeError('Cannot position cursor: no click sent')
     time.sleep(.18)
-    hit = api.WindowFromPoint(wintypes.POINT(x, y))
+    # Re-check the handle, PID and actual pointer after hover. Do not move
+    # a pointer the user has taken back or send input to a covering window.
+    require_fixture()
+    position = wintypes.POINT()
+    if not api.GetCursorPos(ctypes.byref(position)) or (position.x, position.y) != (x, y):
+        raise RuntimeError('Pointer moved away from the fixture: no click sent')
+    hit = api.WindowFromPoint(position)
     if api.GetAncestor(hit, 2) != handle:
         raise RuntimeError('Fixture does not own this pixel: no click sent; target=%s hit=%s root=%s at=%s,%s' % (handle,hit,api.GetAncestor(hit,2),x,y))
-    api.SetCursorPos(x, y)
     send_click()
     time.sleep(.12)
     print(json.dumps(dict(foregroundBefore=str(before), foregroundAfter=str(api.GetForegroundWindow() or 0), target=str(handle))))
 finally:
-    if pressed: send(4)
     current = wintypes.POINT()
     api.GetCursorPos(ctypes.byref(current))
     if (current.x, current.y) == (x, y): api.SetCursorPos(old.x, old.y)
